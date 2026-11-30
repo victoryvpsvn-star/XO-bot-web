@@ -26,14 +26,14 @@ jobs:
           mkdir site
           cat > site/worker.js <<'EOF_WORKER'
           'use strict';
-          // XO Nối-4 engine: bàn cờ ~vô hạn (512x512 quanh gốc), cửa sổ 4 ô tăng dần,
-          // negamax + alpha-beta + TT Zobrist + iterative deepening + VCF (chuỗi ép thắng) + phòng thủ VCF.
+          // XO Nối-4 engine v2: bàn cờ ~vô hạn (512x512 quanh gốc), cửa sổ 4 ô tăng dần,
+          // negamax + alpha-beta + TT Zobrist + iterative deepening + VCF + "hai mở" (dbl) + phòng thủ có giới hạn nước.
           const G=512,C=256,GG=G*G,WIN=1e6,MASK=(1<<20)-1;
           const DIR=[1,G,G+1,G-1],S=[0,1,14,320,0],P=[1,8,90,1000];
           const cnt=new Int8Array(GG*8),tc=new Int8Array(GG*2),b=new Int8Array(GG),nb=new Int8Array(GG);
           const cl=new Int32Array(400000),pst=new Int32Array(100000),thc=[0,0,0];
           const NBO=[];for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)NBO.push(dy*G+dx);
-          let total=0,cn=0,sp=0,stones=0,nodes=0,stop=false,deadline=0,vn=0,vlim=0,vmove=-1,reached=0;
+          let total=0,cn=0,sp=0,stones=0,nodes=0,stop=false,deadline=0,vn=0,vlim=0,vmove=-1,reached=0,rd=0;
           // Zobrist + bảng chuyển vị
           const Z1=new Int32Array(GG*2),Z2=new Int32Array(GG*2);
           let seed=2463534242;function rnd(){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed|0}
@@ -81,17 +81,46 @@ jobs:
                 if(t===0)h+=P[m];else if(m===0)h+=P[t]*.9}}
             return h+Math.random()*.3;
           }
-          function cands(s,width){
-            const l=[];
-            for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0)l.push([heur(c,s),c])}
-            l.sort((a,c)=>c[0]-a[0]);
-            const out=[];for(let q=0;q<l.length&&q<width;q++)out.push(l[q][1]);return out;
+          // ---- "HAI MỞ": đặt quân bên a (0=X,1=O) vào ô c (đang trống) sẽ tạo >=2 ô thắng khác nhau -> thắng ép ----
+          function dbl(c,a){
+            const o=1-a;let e1=-1;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
+              for(let k=0;k<4;k++){const w=base-k*dl;
+                if(cnt[2*w+a]===2&&cnt[2*w+o]===0){
+                  const st=w-d*GG;
+                  for(let j=0;j<4;j++){const cc=st+j*dl;
+                    if(cc!==c&&b[cc]===0){if(e1<0)e1=cc;else if(e1!==cc)return true;break}}}}}
+            return false;
           }
-          // ---- VCF: bên A liên tục tạo "ba" ép B chặn cho tới khi có 2 đường thắng ----
-          function makes3(c,A){const D=2-A+1-1;const a=A-1,o=2-A;
+          function findDbl(s){const a=s-1;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&dbl(c,a))return c}return -1}
+          function oppDbl(s){const a=2-s;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&dbl(c,a))return true}return false}
+          function makes3(c,A){const a=A-1,o=2-A;
             for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
               for(let k=0;k<4;k++){const w=base-k*dl;if(cnt[2*w+a]===2&&cnt[2*w+o]===0)return true}}
             return false}
+          // Sinh nước đi. Trả null nếu bên s có sẵn "hai mở" (thắng ép).
+          // Nếu đối thủ có "hai mở" -> chỉ giữ nước đỡ (ô thuộc các cửa sổ liên quan) + nước phản công tạo ba.
+          function cands(s,width){
+            const a=s-1,o=2-s,l=[],od=[];
+            for(let q=0;q<cn;q++){const c=cl[q];if(b[c]!==0)continue;
+              if(dbl(c,a))return null;
+              if(dbl(c,o))od.push(c);
+              l.push([heur(c,s),c])}
+            let src=l,lim=width;
+            if(od.length){
+              const set=new Set();
+              for(const c of od){set.add(c);
+                for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
+                  for(let k=0;k<4;k++){const w=base-k*dl;
+                    if(cnt[2*w+o]===2&&cnt[2*w+a]===0){const st=w-d*GG;
+                      for(let j=0;j<4;j++){const cc=st+j*dl;if(b[cc]===0)set.add(cc)}}}}}
+              const f=l.filter(x=>set.has(x[1])||makes3(x[1],s));
+              if(f.length){src=f;lim=Math.max(width,16)}
+            }
+            src.sort((x,y)=>y[0]-x[0]);
+            const out=[];for(let q=0;q<src.length&&q<lim;q++)out.push(src[q][1]);return out;
+          }
+          // ---- VCF: bên A liên tục tạo "ba" ép B chặn cho tới khi có 2 đường thắng ----
           function defend(A,depth){ // A vừa đi, B=3-A đến lượt
             const D=3-A;
             if(thc[D]>0)return false;
@@ -127,15 +156,24 @@ jobs:
             if(ply>48)return ev(s);
             let forced=-1;
             if(thc[o]===1)forced=findThreat(o);
-            else if(depth<=0){vn=0;vlim=500;if(vcf(s,3))return WIN-ply-4;return ev(s)}
+            else if(depth<=0){
+              vn=0;vlim=500;if(vcf(s,3))return WIN-ply-4;
+              // mở rộng: đối thủ đang có "hai mở" -> phải xem tiếp nước đỡ, không được dừng ở đây
+              if(ply>=rd+8||!oppDbl(s))return ev(s);
+              depth=1;
+            }
             const idx=h1&MASK;let ttm=-1;
             if(tk[idx]===h2){ttm=tm[idx];
               if(forced<0&&td[idx]>=depth){let v=tv[idx];if(v>WIN-1000)v-=ply;else if(v<-WIN+1000)v+=ply;
                 const f=tf[idx];if(f===0||(f===1&&v>=beta)||(f===2&&v<=alpha))return v}}
             let list;
             if(forced>=0)list=[forced];
-            else{list=cands(s,depth>=5?12:depth>=3?10:8);if(!list.length)return 0;
-              if(ttm>=0&&b[ttm]===0){const p=list.indexOf(ttm);if(p>0)list.splice(p,1);if(p!==0)list.unshift(ttm)}}
+            else{
+              list=cands(s,depth>=5?12:depth>=3?10:8);
+              if(list===null)return WIN-ply-2;      // mình có "hai mở" mà đối thủ chưa có ba -> thắng ép
+              if(!list.length)return 0;
+              if(ttm>=0&&b[ttm]===0){const p=list.indexOf(ttm);if(p>0)list.splice(p,1);if(p!==0)list.unshift(ttm)}
+            }
             const ad=alpha,nd=forced>=0?depth:depth-1;let best=-Infinity,bm=-1;
             for(const i of list){
               place(i,s);const v=-nega(nd,-beta,-alpha,o,ply+1);unplace(i,s);
@@ -151,8 +189,10 @@ jobs:
             if(stones===0)return C*G+C;
             if(thc[s]>0)return findThreat(s);
             if(thc[o]>0)return findThreat(o);
+            const dc=findDbl(s);if(dc>=0){reached=99;return dc}
             vn=0;vlim=150000;if(vcf(s,14)&&vmove>=0&&b[vmove]===0){reached=99;return vmove}
-            let list=cands(s,22);
+            let list=cands(s,22)||[];
+            if(!list.length)return C*G+C+1;
             vn=0;vlim=80000;
             if(vcf(o,12)){ // đối thủ có chuỗi ép thắng nếu mình bỏ lượt -> chỉ giữ nước đỡ được
               const safe=[];
@@ -161,7 +201,7 @@ jobs:
             }
             let best=list[0];stop=false;nodes=0;
             for(let d=2;d<=40;d++){
-              let alpha=-Infinity,bs=-Infinity,bm=list[0];
+              rd=d;let alpha=-Infinity,bs=-Infinity,bm=list[0];
               for(const i of list){place(i,s);const v=-nega(d-1,-Infinity,-alpha,o,1);unplace(i,s);
                 if(stop)break;if(v>bs){bs=v;bm=i}if(v>alpha)alpha=v}
               if(stop)break;
@@ -222,7 +262,7 @@ jobs:
           </header>
           <div id="vp"><canvas id="cv"></canvas><small>Bản đồ vô hạn: kéo để di chuyển · cuộn chuột / chụm 2 ngón để zoom · chạm để đánh · Bot chạy trong Web Worker</small></div>
           <script>
-          const CELL=44,LIM=240,BOT_MS=3000;
+          const CELL=44,LIM=240,BOT_MS=5000;
           const vp=document.getElementById('vp'),cv=document.getElementById('cv'),ctx=cv.getContext('2d');
           const msg=document.getElementById('msg'),stat=document.getElementById('stat');
           let W=0,H=0,dpr=1,sc=1,ox=0,oy=0,col={};

@@ -1,3 +1,16 @@
+# ============================================================================
+# XO BÁ ĐẠO v2 — game "Nối 4" trên bản đồ VÔ HẠN, AI chạy trong Web Worker
+# Cách dùng: đặt file này tại .github/workflows/deploy-xo.yml rồi push nhánh main
+#   (Settings → Pages → Source phải là "GitHub Actions")
+# Điểm mới so với bản cũ:
+#   • AI "Thần Cờ": negamax + alpha-beta + PVS + bảng chuyển vị + VCF (chuỗi
+#     cưỡng chế "bốn hờ") — thấy trước cả chuỗi thắng 26 nước
+#   • Engine chạy gọn trong 1 Web Worker → UI không bao giờ khựng, tiết kiệm luồng
+#   • Bản đồ vô hạn: kéo / thu phóng thoải mái kiểu Google Maps (canvas)
+#   • Chọn Bạn đi trước hay Bot đi trước, có Đi lại, Gợi ý, thống kê độ sâu/nút
+#   • Trang /admin : bot đấu bot làm trình diễn (chọn sức mạnh từng bot,
+#     tốc độ trình diễn, tự động ván mới, tổng kết thành tích)
+# ============================================================================
 name: Deploy XO game to GitHub Pages
 
 on:
@@ -21,365 +34,2762 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Tao index.html va worker.js (game XO nhung san trong workflow)
+      - name: Tao trang game (index + admin bot danh bot)
         run: |
-          mkdir site
-          cat > site/worker.js <<'EOF_WORKER'
-          'use strict';
-          // XO Nối-4 engine v2: bàn cờ ~vô hạn (512x512 quanh gốc), cửa sổ 4 ô tăng dần,
-          // negamax + alpha-beta + TT Zobrist + iterative deepening + VCF + "hai mở" (dbl) + phòng thủ có giới hạn nước.
-          const G=512,C=256,GG=G*G,WIN=1e6,MASK=(1<<20)-1;
-          const DIR=[1,G,G+1,G-1],S=[0,1,14,320,0],P=[1,8,90,1000];
-          const cnt=new Int8Array(GG*8),tc=new Int8Array(GG*2),b=new Int8Array(GG),nb=new Int8Array(GG);
-          const cl=new Int32Array(400000),pst=new Int32Array(100000),thc=[0,0,0];
-          const NBO=[];for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)NBO.push(dy*G+dx);
-          let total=0,cn=0,sp=0,stones=0,nodes=0,stop=false,deadline=0,vn=0,vlim=0,vmove=-1,reached=0,rd=0;
-          // Zobrist + bảng chuyển vị
-          const Z1=new Int32Array(GG*2),Z2=new Int32Array(GG*2);
-          let seed=2463534242;function rnd(){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed|0}
-          for(let i=0;i<GG*2;i++){Z1[i]=rnd();Z2[i]=rnd()}
-          let h1=0,h2=0;
-          const tk=new Int32Array(MASK+1),tv=new Int32Array(MASK+1),tm=new Int32Array(MASK+1),td=new Int8Array(MASK+1),tf=new Int8Array(MASK+1);
-
-          const val=w=>{const x=cnt[2*w],o=cnt[2*w+1];if(x&&o)return 0;return x?S[x]:o?-S[o]:0};
-          // theo dõi "ô thắng ngay" (cửa sổ có 3 quân 1 bên, 0 quân bên kia)
-          function thr(w,sg){
-            const x=cnt[2*w],o=cnt[2*w+1];let s;
-            if(x===3&&o===0)s=1;else if(o===3&&x===0)s=2;else return;
-            const d=(w/GG)|0,st=w-d*GG,dl=DIR[d];
-            for(let k=0;k<4;k++){const c=st+k*dl;
-              if(b[c]===0){const ix=(s-1)*GG+c,v=tc[ix];tc[ix]=v+sg;
-                if(sg>0){if(v===0)thc[s]++}else if(v===1)thc[s]--;return}}
-          }
-          function place(i,s){
-            let win=false;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
-              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,-1);total-=val(w);if(++cnt[2*w+s-1]===4)win=true}}
-            b[i]=s;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
-              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,1);total+=val(w)}}
-            let pushed=0;
-            for(let q=0;q<25;q++){const j=i+NBO[q];if(nb[j]++===0){cl[cn++]=j;pushed++}}
-            pst[sp++]=pushed;const z=(s-1)*GG+i;h1^=Z1[z];h2^=Z2[z];stones++;return win;
-          }
-          function unplace(i,s){
-            for(let q=0;q<25;q++)nb[i+NBO[q]]--;
-            cn-=pst[--sp];
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
-              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,-1);total-=val(w);cnt[2*w+s-1]--}}
-            b[i]=0;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
-              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,1);total+=val(w)}}
-            const z=(s-1)*GG+i;h1^=Z1[z];h2^=Z2[z];stones--;
-          }
-          const ev=s=>s===1?total:-total;
-          function findThreat(s){const o=(s-1)*GG;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&tc[o+c]>0)return c}return -1}
-          function heur(i,s){
-            let h=0;const a=s-1,o=2-s;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
-              for(let k=0;k<4;k++){const w=base-k*dl,m=cnt[2*w+a],t=cnt[2*w+o];
-                if(t===0)h+=P[m];else if(m===0)h+=P[t]*.9}}
-            return h+Math.random()*.3;
-          }
-          // ---- "HAI MỞ": đặt quân bên a (0=X,1=O) vào ô c (đang trống) sẽ tạo >=2 ô thắng khác nhau -> thắng ép ----
-          function dbl(c,a){
-            const o=1-a;let e1=-1;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
-              for(let k=0;k<4;k++){const w=base-k*dl;
-                if(cnt[2*w+a]===2&&cnt[2*w+o]===0){
-                  const st=w-d*GG;
-                  for(let j=0;j<4;j++){const cc=st+j*dl;
-                    if(cc!==c&&b[cc]===0){if(e1<0)e1=cc;else if(e1!==cc)return true;break}}}}}
-            return false;
-          }
-          function findDbl(s){const a=s-1;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&dbl(c,a))return c}return -1}
-          function oppDbl(s){const a=2-s;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&dbl(c,a))return true}return false}
-          function makes3(c,A){const a=A-1,o=2-A;
-            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
-              for(let k=0;k<4;k++){const w=base-k*dl;if(cnt[2*w+a]===2&&cnt[2*w+o]===0)return true}}
-            return false}
-          // Sinh nước đi. Trả null nếu bên s có sẵn "hai mở" (thắng ép).
-          // Nếu đối thủ có "hai mở" -> chỉ giữ nước đỡ (ô thuộc các cửa sổ liên quan) + nước phản công tạo ba.
-          function cands(s,width){
-            const a=s-1,o=2-s,l=[],od=[];
-            for(let q=0;q<cn;q++){const c=cl[q];if(b[c]!==0)continue;
-              if(dbl(c,a))return null;
-              if(dbl(c,o))od.push(c);
-              l.push([heur(c,s),c])}
-            let src=l,lim=width;
-            if(od.length){
-              const set=new Set();
-              for(const c of od){set.add(c);
-                for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
-                  for(let k=0;k<4;k++){const w=base-k*dl;
-                    if(cnt[2*w+o]===2&&cnt[2*w+a]===0){const st=w-d*GG;
-                      for(let j=0;j<4;j++){const cc=st+j*dl;if(b[cc]===0)set.add(cc)}}}}}
-              const f=l.filter(x=>set.has(x[1])||makes3(x[1],s));
-              if(f.length){src=f;lim=Math.max(width,16)}
-            }
-            src.sort((x,y)=>y[0]-x[0]);
-            const out=[];for(let q=0;q<src.length&&q<lim;q++)out.push(src[q][1]);return out;
-          }
-          // ---- VCF: bên A liên tục tạo "ba" ép B chặn cho tới khi có 2 đường thắng ----
-          function defend(A,depth){ // A vừa đi, B=3-A đến lượt
-            const D=3-A;
-            if(thc[D]>0)return false;
-            if(thc[A]===0)return false;
-            if(thc[A]>1)return true;
-            const t=findThreat(A);place(t,D);const r=vcf(A,depth-1);unplace(t,D);return r;
-          }
-          function vcf(A,depth){
-            if(thc[A]>0)return true;
-            if(depth<=0||++vn>vlim)return false;
-            const D=3-A;
-            if(thc[D]>0){
-              if(thc[D]>1)return false;
-              const c=findThreat(D);place(c,A);const r=defend(A,depth);unplace(c,A);
-              if(r)vmove=c;return r;
-            }
-            const n=cn,list=[];
-            for(let q=0;q<n;q++){const c=cl[q];if(b[c]===0&&makes3(c,A))list.push(c)}
-            for(const c of list){
-              place(c,A);const r=defend(A,depth-1);unplace(c,A);
-              if(r){vmove=c;return true}
-              if(vn>vlim)return false;
-            }
-            return false;
-          }
-          // ---- Negamax ----
-          function nega(depth,alpha,beta,s,ply){
-            if((++nodes&1023)===0&&performance.now()>deadline)stop=true;
-            if(stop)return 0;
-            const o=3-s;
-            if(thc[s]>0)return WIN-ply;
-            if(thc[o]>1)return-(WIN-ply-1);
-            if(ply>48)return ev(s);
-            let forced=-1;
-            if(thc[o]===1)forced=findThreat(o);
-            else if(depth<=0){
-              vn=0;vlim=500;if(vcf(s,3))return WIN-ply-4;
-              // mở rộng: đối thủ đang có "hai mở" -> phải xem tiếp nước đỡ, không được dừng ở đây
-              if(ply>=rd+8||!oppDbl(s))return ev(s);
-              depth=1;
-            }
-            const idx=h1&MASK;let ttm=-1;
-            if(tk[idx]===h2){ttm=tm[idx];
-              if(forced<0&&td[idx]>=depth){let v=tv[idx];if(v>WIN-1000)v-=ply;else if(v<-WIN+1000)v+=ply;
-                const f=tf[idx];if(f===0||(f===1&&v>=beta)||(f===2&&v<=alpha))return v}}
-            let list;
-            if(forced>=0)list=[forced];
-            else{
-              list=cands(s,depth>=5?12:depth>=3?10:8);
-              if(list===null)return WIN-ply-2;      // mình có "hai mở" mà đối thủ chưa có ba -> thắng ép
-              if(!list.length)return 0;
-              if(ttm>=0&&b[ttm]===0){const p=list.indexOf(ttm);if(p>0)list.splice(p,1);if(p!==0)list.unshift(ttm)}
-            }
-            const ad=alpha,nd=forced>=0?depth:depth-1;let best=-Infinity,bm=-1;
-            for(const i of list){
-              place(i,s);const v=-nega(nd,-beta,-alpha,o,ply+1);unplace(i,s);
-              if(stop)return 0;
-              if(v>best){best=v;bm=i}if(v>alpha)alpha=v;if(alpha>=beta)break;
-            }
-            let sv=best;if(sv>WIN-1000)sv+=ply;else if(sv<-WIN+1000)sv-=ply;
-            if(td[idx]<=depth||tk[idx]!==h2){tk[idx]=h2;tv[idx]=sv;tm[idx]=bm;td[idx]=depth;tf[idx]=best<=ad?2:best>=beta?1:0}
-            return best;
-          }
-          function think(s){
-            const o=3-s;reached=0;
-            if(stones===0)return C*G+C;
-            if(thc[s]>0)return findThreat(s);
-            if(thc[o]>0)return findThreat(o);
-            const dc=findDbl(s);if(dc>=0){reached=99;return dc}
-            vn=0;vlim=150000;if(vcf(s,14)&&vmove>=0&&b[vmove]===0){reached=99;return vmove}
-            let list=cands(s,22)||[];
-            if(!list.length)return C*G+C+1;
-            vn=0;vlim=80000;
-            if(vcf(o,12)){ // đối thủ có chuỗi ép thắng nếu mình bỏ lượt -> chỉ giữ nước đỡ được
-              const safe=[];
-              for(const m of list){place(m,s);vn=0;vlim=50000;const bad=vcf(o,12);unplace(m,s);if(!bad)safe.push(m)}
-              if(safe.length)list=safe;
-            }
-            let best=list[0];stop=false;nodes=0;
-            for(let d=2;d<=40;d++){
-              rd=d;let alpha=-Infinity,bs=-Infinity,bm=list[0];
-              for(const i of list){place(i,s);const v=-nega(d-1,-Infinity,-alpha,o,1);unplace(i,s);
-                if(stop)break;if(v>bs){bs=v;bm=i}if(v>alpha)alpha=v}
-              if(stop)break;
-              best=bm;reached=d;list=[bm].concat(list.filter(x=>x!==bm));
-              if(Math.abs(bs)>WIN-100)break;
-            }
-            return best;
-          }
-          onmessage=e=>{
-            const m=e.data;
-            if(m.x!==undefined&&m.x!==null)place((m.y+C)*G+m.x+C,m.hs);
-            if(m.t==='think'){
-              const t0=performance.now();deadline=t0+m.ms;
-              const i=think(m.s);place(i,m.s);
-              postMessage({x:i%G-C,y:((i/G)|0)-C,d:reached,n:nodes,ms:Math.round(performance.now()-t0),t:thc[m.s]>0?1:0});
-            }
-          };
-          EOF_WORKER
-          cat > site/index.html <<'EOF_HTML'
+          mkdir -p site/admin
+          cat > site/index.html <<'EOF'
           <!DOCTYPE html>
           <html lang="vi">
           <head>
           <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-          <title>XO Bá Đạo – Nối 4</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+          <title>XO Bá Đạo – Nối 4 là thắng</title>
           <style>
-          :root{--bg:#f4f1ea;--fg:#1d1d1f;--card:#fff;--line:#d8d2c4;--x:#d6336c;--o:#1c7ed6;--hl:#ffe066;--last:#b2f2bb}
-          @media (prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#ececec;--card:#222428;--line:#3a3d44;--x:#ff6b9d;--o:#74c0fc;--hl:#7c6a00;--last:#2b5a36}}
+          :root{--bg:#f4f1ea;--fg:#1d1d1f;--card:#fff;--line:#d8d2c4;--x:#d6336c;--o:#1c7ed6;--hl:#ffe066;--last:#b2f2bb;--dim:#6b6f76}
+          @media (prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#ececec;--card:#222428;--line:#3a3d44;--x:#ff6b9d;--o:#74c0fc;--hl:#7c6a00;--last:#2b5a36;--dim:#9aa0a8}}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
           html,body{height:100%}
           body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none}
-          header{padding:8px 12px 6px;text-align:center;flex:none;background:var(--bg);border-bottom:1px solid var(--line)}
-          h1{margin:0;font-size:1.2rem}
-          #msg{min-height:1.5em;margin:4px 0 2px;font-weight:600}
-          #stat{min-height:1.1em;font-size:.75rem;opacity:.6;margin-bottom:5px}
+          header{padding:8px 12px 4px;text-align:center;flex:none;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
+          h1{margin:0;font-size:1.25rem}
+          #msg{min-height:1.5em;margin:4px 0 6px;font-weight:600}
+          #stat{font-size:.78rem;color:var(--dim);min-height:1.2em;margin-top:4px}
           .bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
-          button.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.92rem;font-weight:600;cursor:pointer}
-          button.ctl.on{background:var(--o);color:#fff;border-color:var(--o)}
-          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+          button.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem;font-weight:600;cursor:pointer}
+          a.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
+          button.ctl:active{transform:scale(.96)}
+          button.ctl:disabled{opacity:.35;cursor:default}
+          button.ctl.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+          .seg{display:flex;gap:6px;justify-content:center;margin-bottom:6px;flex-wrap:wrap}
+          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;background:var(--bg)}
           #vp.drag{cursor:grabbing}
-          canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.76rem;padding:0 8px}
+          #cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.78rem;padding:0 8px}
           </style>
           </head>
           <body>
           <header>
             <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
             <div id="msg"></div>
-            <div id="stat"></div>
+            <div class="seg">
+              <button class="ctl" id="stYou" title="Bắt đầu ván mới: bạn cầm X và đi trước">⚔️ Bạn đi trước</button>
+              <button class="ctl" id="stBot" title="Bắt đầu ván mới: bot cầm X và đi trước">🤖 Bot đi trước</button>
+            </div>
             <div class="bar">
-              <button class="ctl on" id="fh">🙋 Tôi đi trước (X)</button>
-              <button class="ctl" id="fb">🤖 Bot đi trước (X)</button>
               <button class="ctl" id="new">Ván mới</button>
+              <button class="ctl" id="undo">↶ Đi lại</button>
+              <button class="ctl" id="hint">💡 Gợi ý</button>
               <button class="ctl" id="ctr">🎯 Về giữa</button>
               <button class="ctl" id="zi">＋</button>
               <button class="ctl" id="zo">－</button>
+              <a class="ctl" href="admin/">🤖 Bot đấu bot</a>
             </div>
+            <div id="stat"></div>
           </header>
-          <div id="vp"><canvas id="cv"></canvas><small>Bản đồ vô hạn: kéo để di chuyển · cuộn chuột / chụm 2 ngón để zoom · chạm để đánh · Bot chạy trong Web Worker</small></div>
-          <script>
-          const CELL=44,LIM=240,BOT_MS=5000;
-          const vp=document.getElementById('vp'),cv=document.getElementById('cv'),ctx=cv.getContext('2d');
-          const msg=document.getElementById('msg'),stat=document.getElementById('stat');
-          let W=0,H=0,dpr=1,sc=1,ox=0,oy=0,col={};
-          const list=[],map=new Map();
-          let over=false,busy=false,last=null,win=null,wk=null,firstMode='human',humanSide=1,botSide=2,hover=null,dirty=true;
-          const key=(x,y)=>x+','+y,pick=a=>a[Math.random()*a.length|0];
-          const taunt={think:['Hmm… đang nghĩ cách lươn 😏','Để xem bạn có đỡ nổi không…','Bot đang giăng bẫy…'],
-            threat:['Ba mở rồi nha! 😈','Cẩn thận đó, chặn đi!','Hai đường luôn, chịu chưa? 😎']};
-          const me=()=>humanSide===1?'X':'O';
+          <div id="vp"><canvas id="cv"></canvas><small>Kéo để di chuyển bản đồ vô hạn · cuộn chuột / chụm 2 ngón để thu phóng · chạm ô trống để đánh</small></div>
+          <script type="text/plain" id="ai-src">
+          /* ============================================================================
+             XO BÁ ĐẠO v2 — ENGINE "THẦN CỜ" (chạy trong Web Worker, 1 luồng duy nhất)
+             ----------------------------------------------------------------------------
+             • Bàn cờ VÔ HẠN: lưới trượt tự nở, bao mọi quân + biên an toàn 6 ô
+             • Tìm kiếm: Negamax + cắt tỉa alpha-beta + PVS + bảng chuyển vị Zobrist 48-bit
+             • Chiến thuật: tập "win cell" (ô hoàn tất 4) duy trì tăng trưởng;
+               đối thủ có 1 ô thắng → buộc chặn; có ≥2 ô → thua chắc
+             • VCF: giải chuỗi "bốn liên hoàn" sâu tới 26 nước — moi các chuỗi thắng cưỡng bức
+             • Đánh giá: bảng pattern theo từng đường, cập nhật tăng trưởng khi đặt/gỡ quân
+             • Sắp xếp nước: heuristic tấn công/phòng ngự (cache bẩn) + history + killer
+             • X đi trước theo luật; engine đứng bên nào cũng chơi được (đối xứng hoàn toàn)
+             ========================================================================== */
+          'use strict';
+          (function(){
 
-          function colors(){const s=getComputedStyle(document.documentElement);
-            for(const k of['bg','line','card','x','o','hl','last','fg'])col[k]=s.getPropertyValue('--'+k).trim()}
-          function resize(){dpr=window.devicePixelRatio||1;const nw=vp.clientWidth,nh=vp.clientHeight;
-            ox+=(nw-W)/2;oy+=(nh-H)/2;W=nw;H=nh;cv.width=W*dpr;cv.height=H*dpr;colors();dirty=true}
-          function center(x,y){const cs=CELL*sc;ox=W/2-(x+.5)*cs;oy=H/2-(y+.5)*cs;dirty=true}
-          function zoomAt(cx,cy,f){const ns=Math.min(3,Math.max(.2,sc*f));ox=cx-(cx-ox)*ns/sc;oy=cy-(cy-oy)*ns/sc;sc=ns;dirty=true}
+          /* ------------------------------ hằng số ------------------------------ */
+          const GRID_MIN=32;          // kích thước lưới nhỏ nhất
+          const GRID_MAX=192;         // kích thước lưới lớn nhất (phòng người chơi "du mục")
+          const MARGIN=6;             // quân luôn cách mép lưới tối thiểu 6 ô
+          const MAXDEPTH=32;          // độ sâu tìm kiếm tối đa
+          const WINV=1000000;         // điểm "thắng"
+          const MATE_T=WINV-20000;    // ngưỡng điểm số mờ (thua/thắng chắc)
+          const INF=1e9;
+          const DIRS=[[0,1],[1,0],[1,1],[1,-1]];
+          const HMOD=281474976710656;              // 2^48 — modulus băm Zobrist
+          const SM=8388608,SB=4194304;             // gói (depth,flag,score,move) vào 1 double
+          /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
+             1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
+          const WVAL=[0,40,1500,10000,1000000];
 
-          // ---- vẽ canvas (chỉ vẽ phần nhìn thấy -> bản đồ vô hạn, rất nhẹ) ----
-          function draw(){
-            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=col.bg;ctx.fillRect(0,0,W,H);
-            const cs=CELL*sc,x0=Math.floor(-ox/cs),x1=Math.ceil((W-ox)/cs),y0=Math.floor(-oy/cs),y1=Math.ceil((H-oy)/cs);
-            const fill=(x,y,c)=>{ctx.fillStyle=c;ctx.fillRect(ox+x*cs,oy+y*cs,cs,cs)};
-            if(hover&&!over&&!busy&&!map.has(key(hover[0],hover[1])))fill(hover[0],hover[1],col.last);
-            if(last)fill(last[0],last[1],col.last);
-            if(win)for(const k of win){const[x,y]=k.split(',');fill(+x,+y,col.hl)}
-            if(cs>7){ctx.strokeStyle=col.line;ctx.lineWidth=1;ctx.beginPath();
-              for(let x=x0;x<=x1;x++){const px=Math.round(ox+x*cs)+.5;ctx.moveTo(px,0);ctx.lineTo(px,H)}
-              for(let y=y0;y<=y1;y++){const py=Math.round(oy+y*cs)+.5;ctx.moveTo(0,py);ctx.lineTo(W,py)}
-              ctx.stroke()}
-            ctx.lineCap='round';ctx.lineWidth=Math.max(1.5,cs*.11);const r=cs*.27;
-            for(const s of list){if(s.x<x0||s.x>x1||s.y<y0||s.y>y1)continue;
-              const cx=ox+(s.x+.5)*cs,cy=oy+(s.y+.5)*cs;ctx.beginPath();
-              if(s.s===1){ctx.strokeStyle=col.x;ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r)}
-              else{ctx.strokeStyle=col.o;ctx.arc(cx,cy,r*1.05,0,7)}
-              ctx.stroke()}
+          /* ------------------------------ trạng thái ------------------------------ */
+          let N=0;                   // cạnh lưới hiện tại (N x N ô)
+          let gx0=0,gy0=0;           // gốc lưới: ô lưới (0,0) ứng tọa độ thế giới (gy0, gx0)
+          let Wn=0;                  // số cửa sổ 4 ô hiện có
+          let board=null;            // Int8Array: 0 trống, 1 = X, 2 = O
+          let wcX=null,wcO=null;     // Int16Array: số cửa sổ mà X/O thắng nếu đặt tại ô
+          let winSetX=null;          // Set các ô X thắng nếu đặt ("win cell" của X)
+          let winSetO=null;          // Set các ô O thắng nếu đặt ("win cell" của O)
+          let nbcnt=null;            // Int16Array: số quân trong bán kính 2 quanh ô
+          let candSet=null;          // Set ô trống có quân gần (ứng viên)
+          let dirty=null;            // Uint8Array: cờ cache heuristic cần tính lại
+          let winFlat=null;          // Int32Array: 4 ô của từng cửa sổ
+          let cwOff=null,cwList=null;// ô → danh sách cửa sổ đi qua nó
+          let zt=null,hash=0;        // bảng Zobrist + mã băm hiện tại
+          let scoreX=0,scoreO=0;     // tổng điểm pattern hai bên
+          let hA1=null,hA2=null;     // cache heuristic tấn công nếu X/O đặt tại ô
+          let TT=new Map();          // bảng chuyển vị
+          let killers=null,histT=null;
+          let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
+          let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
+          let nodes=0,vcfNodes=0,deadline=0,searchT0=0,aborted=false,jobCur=0;
+
+          const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
+          const now=(typeof performance!=='undefined'&&performance.now)
+            ?()=>performance.now():()=>Date.now();
+
+          /* ------------------- bộ đệm dùng lại (tránh cấp phát) ------------------- */
+          const LB=new Int8Array(13);   // giá trị 13 ô trên 1 đường (-6..+6)
+          const WVX=new Int32Array(10); // giá trị cửa sổ bắt đầu tại os ∈ [-6..3] (cho X)
+          const WVO=new Int32Array(10); // ... (cho O)
+          const HB=new Int8Array(7);    // giá trị 7 ô quanh 1 ô ứng viên (-3..+3)
+          let _sx=0,_so=0;              // accumulator cộng dồn pattern
+          const MBUF=[];                // buffer nước đi theo tầng
+          function moveBuf(p){
+            let b=MBUF[p];
+            if(!b){b={k:new Float64Array(28),v:new Int32Array(28)};MBUF[p]=b;}
+            return b;
           }
-          (function loop(){if(dirty){dirty=false;draw()}requestAnimationFrame(loop)})();
 
-          // ---- kéo / zoom / chạm ----
-          const ptrs=new Map();let moved=0,vx=0,vy=0,lastT=0,pinch=0,inertia=0,anim=0;
-          const pts=()=>[...ptrs.values()],dist=()=>{const[a,c]=pts();return Math.hypot(a.x-c.x,a.y-c.y)||1};
-          const mid=()=>{const[a,c]=pts();return{x:(a.x+c.x)/2,y:(a.y+c.y)/2}};
-          const cellAt=(cx,cy)=>{const r=vp.getBoundingClientRect(),cs=CELL*sc;return[Math.floor((cx-r.left-ox)/cs),Math.floor((cy-r.top-oy)/cs)]};
-          vp.addEventListener('pointerdown',e=>{cancelAnimationFrame(inertia);cancelAnimationFrame(anim);
-            vp.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now()}else if(ptrs.size===2){pinch=dist();moved=99}});
+          /* --------------------- gói/mở gói bảng chuyển vị --------------------- */
+          /* pack: ((d*4+f)*65536+m)*SM + (s+SB) — nằm gọn trong double chính xác 2^53 */
+          function ttPack(d,f,s,m){return ((d*4+f)*65536+m)*SM+(s+SB);}
+          let _td=0,_tf=0,_ts=0,_tm=0;
+          function ttUnpack(v){
+            const s0=v%SM;_ts=s0-SB;
+            const t1=(v-s0)/SM;_tm=t1%65536;
+            const t2=(t1-_tm)/65536;_tf=t2%4;_td=(t2-_tf)/4;
+          }
+
+          /* ============================================================================
+             PATTERN ĐƯỜNG — tổng điểm của mọi quân trên 1 đường đi qua ô idx
+             Gọi 4 lần (mỗi hướng 1 lần) TRƯỚC khi đặt và SAU khi đặt rồi lấy hiệu.
+             Chỉ các quân trong ±3 dọc đường mới đổi giá trị → chỉ quét đoạn [-6..+6].
+             ========================================================================== */
+          function lineSumD(idx,dr,dc){
+            const r=(idx/N)|0,c=idx%N;
+            for(let k=-6;k<=6;k++){
+              const rr=r+dr*k,cc=c+dc*k;
+              LB[k+6]=(rr<0||rr>=N||cc<0||cc>=N)?0:board[rr*N+cc];
+            }
+            /* cửa sổ bắt đầu tại os (os ∈ [-6..3]) gồm ô os..os+3 — trượt dần */
+            let x=0,o=0;
+            for(let k=0;k<4;k++){const v=LB[k];if(v===1)x++;else if(v===2)o++;}
+            for(let os=-6;os<=3;os++){
+              if(os>-6){                       // bỏ ô os-1, thêm ô os+3
+                const out=LB[os+5],inn=LB[os+9];
+                if(out===1)x--;else if(out===2)o--;
+                if(inn===1)x++;else if(inn===2)o++;
+              }
+              WVX[os+6]=(o===0)?WVAL[x]:0;     // cửa sổ vô giá trị nếu có quân địch
+              WVO[os+6]=(x===0)?WVAL[o]:0;
+            }
+            /* mỗi quân trong ±3: pattern của nó trên hướng này = max cửa sổ chứa nó */
+            for(let q=-3;q<=3;q++){
+              const v=LB[q+6];if(v===0)continue;
+              let best=0;
+              for(let os=q-3;os<=q;os++){
+                const w=(v===1)?WVX[os+6]:WVO[os+6];
+                if(w>best)best=w;
+              }
+              if(v===1)_sx+=best;else _so+=best;
+            }
+          }
+
+          /* ============================================================================
+             HEURISTIC TẤN CÔNG — điểm nếu p đặt tại idx (4 hướng, max cửa sổ/hướng)
+             Trả về: 2000000 nếu đặt là THẮNG luôn · 10000 nếu tạo "bốn hờ" · ...
+             Dùng cho sắp xếp nước đi (tấn công) và phòng ngự (gọi cho đối thủ).
+             ========================================================================== */
+          function hAtkCalc(idx,p){
+            let sum=0;
+            const r=(idx/N)|0,c=idx%N;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              for(let k=-3;k<=3;k++){
+                const rr=r+dr*k,cc=c+dc*k;
+                HB[k+3]=(rr<0||rr>=N||cc<0||cc>=N)?0:board[rr*N+cc];
+              }
+              let m=0,op=0;
+              for(let k=0;k<4;k++){const v=HB[k];if(v===p)m++;else if(v)op++;}
+              let best=0;
+              for(let os=-3;os<=0;os++){
+                if(os>-3){                      // trượt: bỏ HB[os+2], thêm HB[os+6]
+                  const out=HB[os+2],inn=HB[os+6];
+                  if(out===p)m--;else if(out)op--;
+                  if(inn===p)m++;else if(inn)op++;
+                }
+                if(op===0){                      // cửa sổ sạch quân địch
+                  const mine=m+1;               // tính cả quân giả định đặt tại idx
+                  const v=(mine>=4)?2000000:WVAL[mine];
+                  if(v>best)best=v;
+                }
+              }
+              sum+=best;
+            }
+            return sum;
+          }
+          function hAtkVal(j,me){
+            if(dirty[j]){hA1[j]=hAtkCalc(j,1);hA2[j]=hAtkCalc(j,2);dirty[j]=0;}
+            return me===1?hA1[j]:hA2[j];
+          }
+
+          /* --------------------------- đánh dấu cache bẩn --------------------------- */
+          function markDirty(idx){
+            const r=(idx/N)|0,c=idx%N;
+            dirty[idx]=1;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              for(let k=-3;k<=3;k++){
+                if(!k)continue;
+                const rr=r+dr*k,cc=c+dc*k;
+                if(rr<0||rr>=N||cc<0||cc>=N)continue;
+                dirty[rr*N+cc]=1;
+              }
+            }
+          }
+
+          /* ============================================================================
+             ĐẶT QUÂN — trái tim của engine. Duy trì đồng thời:
+             1) bàn cờ + hash Zobrist      2) tập win cell hai bên (qua 16 cửa sổ chứa ô)
+             3) số láng giềng + tập ứng viên  4) cờ dirty heuristic  5) điểm pattern 2 bên
+             Trả về TRUE nếu nước này tạo 4 quân liền (thắng luôn).
+             ========================================================================== */
+          function place(idx,p){
+            stoneCount++;
+            /* pattern trước khi đặt (4 hướng) */
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            const bsx=_sx,bso=_so;
+
+            board[idx]=p;
+            hash=(hash+zt[idx*2+p-1])%HMOD;
+            let made=false;
+
+            /* cập nhật win cell qua 16 cửa sổ chứa idx (x/o đã tính cả quân vừa đặt) */
+            for(let wi=cwOff[idx],we=cwOff[idx+1];wi<we;wi++){
+              const b4=cwList[wi]*4;
+              let x=0,o=0,e=-1;
+              for(let k=0;k<4;k++){
+                const cell=winFlat[b4+k],v=board[cell];
+                if(v===1)x++;else if(v===2)o++;else e=cell;
+              }
+              if(p===1){
+                if(o===0&&x===4)made=true;                                          // 4 X liền!
+                if(o===0&&x===3){wcX[e]++;if(wcX[e]===1)winSetX.add(e);}            // tạo win cell mới
+                else if(o===0&&x===4){wcX[idx]--;if(!wcX[idx])winSetX.delete(idx);} // ô này hết là win cell
+                else if(o===3&&x===1){wcO[idx]--;if(!wcO[idx])winSetO.delete(idx);} // chặn win cell của O
+              }else{
+                if(x===0&&o===4)made=true;
+                if(x===0&&o===3){wcO[e]++;if(wcO[e]===1)winSetO.add(e);}
+                else if(x===0&&o===4){wcO[idx]--;if(!wcO[idx])winSetO.delete(idx);}
+                else if(x===3&&o===1){wcX[idx]--;if(!wcX[idx])winSetX.delete(idx);}
+              }
+            }
+
+            /* láng giềng bán kính 2 → tập ứng viên */
+            const r=(idx/N)|0,c=idx%N;
+            for(let dr=-2;dr<=2;dr++){
+              const rr=r+dr;if(rr<0||rr>=N)continue;
+              for(let dc=-2;dc<=2;dc++){
+                if(!dr&&!dc)continue;
+                const cc=c+dc;if(cc<0||cc>=N)continue;
+                const j=rr*N+cc;
+                nbcnt[j]++;
+                if(board[j]===0)candSet.add(j);
+              }
+            }
+            candSet.delete(idx);
+            markDirty(idx);
+
+            /* pattern sau khi đặt */
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            scoreX+=_sx-bsx;scoreO+=_so-bso;
+            return made;
+          }
+
+          /* ---------------------- GỠ QUÂN — đối xứng hoàn toàn ---------------------- */
+          function unplace(idx,p){
+            stoneCount--;
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            const asx=_sx,aso=_so;
+
+            board[idx]=0;
+            hash=(hash+HMOD-zt[idx*2+p-1])%HMOD;
+
+            for(let wi=cwOff[idx],we=cwOff[idx+1];wi<we;wi++){
+              const b4=cwList[wi]*4;
+              let x=0,o=0,e1=-1,e2=-1;
+              for(let k=0;k<4;k++){
+                const cell=winFlat[b4+k],v=board[cell];
+                if(v===1)x++;else if(v===2)o++;
+                else if(e1<0)e1=cell;else e2=cell;      // x/o giờ CHƯA tính idx
+              }
+              if(p===1){
+                if(o===3&&x===0){wcO[idx]++;if(wcO[idx]===1)winSetO.add(idx);}      // hồi win cell O tại idx
+                else if(x===3&&o===0){wcX[idx]++;if(wcX[idx]===1)winSetX.add(idx);} // hồi win cell X tại idx
+                else if(x===2&&o===0){const e=(e1===idx)?e2:e1;wcX[e]--;if(!wcX[e])winSetX.delete(e);}
+              }else{
+                if(x===3&&o===0){wcX[idx]++;if(wcX[idx]===1)winSetX.add(idx);}
+                else if(o===3&&x===0){wcO[idx]++;if(wcO[idx]===1)winSetO.add(idx);}
+                else if(o===2&&x===0){const e=(e1===idx)?e2:e1;wcO[e]--;if(!wcO[e])winSetO.delete(e);}
+              }
+            }
+
+            const r=(idx/N)|0,c=idx%N;
+            for(let dr=-2;dr<=2;dr++){
+              const rr=r+dr;if(rr<0||rr>=N)continue;
+              for(let dc=-2;dc<=2;dc++){
+                if(!dr&&!dc)continue;
+                const cc=c+dc;if(cc<0||cc>=N)continue;
+                const j=rr*N+cc;
+                nbcnt[j]--;
+                if(board[j]===0&&nbcnt[j]===0)candSet.delete(j);
+              }
+            }
+            if(nbcnt[idx]>0)candSet.add(idx);
+            markDirty(idx);
+
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            scoreX+=_sx-asx;scoreO+=_so-aso;
+          }
+
+          /* ============================================================================
+             XÂY / NỞ LƯỚI — lưới vô hạn "trượt" theo cụm quân
+             ========================================================================== */
+          function rebuild(n,ox,oy,mv){
+            N=n;gx0=ox;gy0=oy;
+            board=new Int8Array(N*N);
+            wcX=new Int16Array(N*N);wcO=new Int16Array(N*N);
+            nbcnt=new Int16Array(N*N);
+            dirty=new Uint8Array(N*N);dirty.fill(1);
+            winSetX=new Set();winSetO=new Set();candSet=new Set();
+            scoreX=0;scoreO=0;hash=0;applied=[];stoneCount=0;Wn=0;
+            zt=new Float64Array(N*N*2);
+            for(let i=0;i<zt.length;i++)zt[i]=Math.floor(Math.random()*HMOD);
+            /* sinh mọi cửa sổ 4 ô nằm gọn trong lưới */
+            const ws=[];
+            for(let r=0;r<N;r++)for(let c=0;c<N;c++)for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              const er=r+3*dr,ec=c+3*dc;
+              if(er<0||er>=N||ec<0||ec>=N)continue;
+              ws.push(r*N+c,(r+dr)*N+(c+dc),(r+2*dr)*N+(c+2*dc),er*N+ec);
+            }
+            Wn=ws.length/4;
+            winFlat=new Int32Array(ws);
+            cwOff=new Uint32Array(N*N+1);
+            for(let w=0;w<Wn;w++)for(let k=0;k<4;k++)cwOff[winFlat[w*4+k]+1]++;
+            for(let i=0;i<N*N;i++)cwOff[i+1]+=cwOff[i];
+            cwList=new Int32Array(cwOff[N*N]);
+            const cur=cwOff.slice(0,N*N);
+            for(let w=0;w<Wn;w++)for(let k=0;k<4;k++){const cell=winFlat[w*4+k];cwList[cur[cell]++]=w;}
+            hA1=new Int32Array(N*N);hA2=new Int32Array(N*N);
+            TT=new Map();
+            killers=new Int32Array((MAXDEPTH+4)*2);killers.fill(-1);
+            histT=new Int32Array(N*N*2);
+            MBUF.length=0;
+            for(let i=0;i<mv.length;i++)applyMove(mv[i][0],mv[i][1],mv[i][2]);
+          }
+
+          /* nở lưới sao cho mọi quân cách mép ≥ MARGIN (bbox cả cụm + căn giữa) */
+          let rebuilding=false;          // cờ chống đệ quy khi nở lưới
+          function rebuildAll(mv){
+            rebuilding=true;
+            let list=mv;
+            let minR=0,maxR=0,minC=0,maxC=0;
+            const box=()=>{
+              minR=maxR=list[0][0];minC=maxC=list[0][1];
+              for(const m of list){
+                if(m[0]<minR)minR=m[0];if(m[0]>maxR)maxR=m[0];
+                if(m[1]<minC)minC=m[1];if(m[1]>maxC)maxC=m[1];
+              }
+            };
+            if(list.length>0){
+              box();
+              if(maxR-minR+1+2*MARGIN>GRID_MAX||maxC-minC+1+2*MARGIN>GRID_MAX){
+                /* người chơi rải quân khắp thiên hạ → chỉ bám 60 nước cuối */
+                list=mv.slice(-60);box();
+              }
+              /* vẫn quá rộng → bỏ dần quân cũ cho tới khi lưới chứa nổi (đủ an toàn) */
+              while(list.length>1&&
+                    (maxR-minR+1+2*MARGIN>GRID_MAX||maxC-minC+1+2*MARGIN>GRID_MAX)){
+                list=list.slice(1);box();
+              }
+            }
+            const spanR=maxR-minR+1,spanC=maxC-minC+1;
+            const n=Math.max(GRID_MIN,Math.min(GRID_MAX,Math.max(spanR,spanC)+2*MARGIN));
+            /* căn giữa: mỗi phía (trái & phải) luôn có ≥ MARGIN ô trống */
+            const ox=minC-((n-spanC)>>1);
+            const oy=minR-((n-spanR)>>1);
+            rebuild(n,ox,oy,list);
+            rebuilding=false;
+          }
+
+          /* áp 1 nước thật (từ UI); nếu rơi gần mép → nở lưới rồi áp lại toàn bộ */
+          function applyMove(r,c,p){
+            const rr=r-gy0,cc=c-gx0;
+            if(!rebuilding&&(rr<MARGIN||rr>=N-MARGIN||cc<MARGIN||cc>=N-MARGIN)){
+              rebuildAll(applied.concat([[r,c,p]]));
+              return;
+            }
+            place(rr*N+cc,p);
+            applied.push([r,c,p]);
+          }
+
+          /* đồng bộ engine với lịch sử gửi từ UI (khớp tiền tố → áp phần đuôi) */
+          function sync(mv){
+            /* bảo đảm nhất quán: bàn cờ phải khớp đúng lịch sử đã áp
+               (chống trạng thái bẩn — ví dụ sau selfTest) */
+            if(stoneCount!==applied.length){rebuildAll(mv);return;}
+            let same=applied.length<=mv.length;
+            if(same){
+              for(let i=0;i<applied.length;i++){
+                const a=applied[i],b=mv[i];
+                if(a[0]!==b[0]||a[1]!==b[1]||a[2]!==b[2]){same=false;break;}
+              }
+            }
+            if(!same){rebuildAll(mv);return;}
+            while(applied.length<mv.length){
+              const m=mv[applied.length];
+              applyMove(m[0],m[1],m[2]);
+            }
+          }
+          function centerIdx(){return (N>>1)*N+(N>>1);}
+          function evalSide(me){return me===1?scoreX-scoreO:scoreO-scoreX;}
+
+          /* ============================================================================
+             SINH NƯỚC ĐI — ứng viên bán kính 2 quanh quân, sắp theo:
+             tấn công + 0.85 phòng ngự + history + killer, chèn vào buffer cố định
+             ========================================================================== */
+          function widthFor(depth,ply){
+            if(ply<=1)return 22;
+            if(depth>=10)return 10;
+            if(depth>=6)return 12;
+            if(depth>=3)return 14;
+            return 16;
+          }
+          function genMoves(me,cap,ply){
+            const buf=moveBuf(ply),K=buf.k,V=buf.v;
+            let cnt=0;
+            const kA=ply*2,kB=ply*2+1;
+            for(const j of candSet){
+              if(board[j]!==0)continue;
+              if(dirty[j]){hA1[j]=hAtkCalc(j,1);hA2[j]=hAtkCalc(j,2);dirty[j]=0;}
+              const atk=me===1?hA1[j]:hA2[j];
+              const dfn=me===1?hA2[j]:hA1[j];
+              let h=atk+((dfn*17)/20|0);              // tấn công + 85% phòng ngự
+              const hs=histT[j*2+me];
+              if(hs>0)h+=(hs>8000?8000:hs);
+              if(killers[kA]===j||killers[kB]===j)h+=9000;
+              const key=h*65536+j;
+              if(cnt===cap){if(key<=K[cnt-1])continue;cnt--;}
+              let i=cnt++;
+              while(i>0&&K[i-1]<key){K[i]=K[i-1];V[i]=V[i-1];i--;}
+              K[i]=key;V[i]=j;
+            }
+            return cnt;
+          }
+
+          /* ============================================================================
+             NEGAMAX + ALPHA-BETA + PVS + BẢNG CHUYỂN VỊ
+             Logic cưỡng chế ở cửa node (thay cho quiescence thông thường):
+             - mình có win cell        → THẮNG (WINV - ply)
+             - địch có ≥2 win cell     → THUA (không chặn nổi 2 cửa cùng lúc)
+             - địch có 1 win cell      → chỉ còn đúng 1 nước (chặn), kéo dài đường tìm
+             ========================================================================== */
+          function negamax(depth,alpha,beta,me,ply){
+            if(aborted)return 0;
+            nodes++;
+            if((nodes&1023)===0&&now()>deadline){aborted=true;return 0;}
+            if(winSetX.size&&me===1)return WINV-ply;
+            if(winSetO.size&&me===2)return WINV-ply;
+            const osz=(me===1)?winSetO.size:winSetX.size;
+            if(osz>1)return -(WINV-ply-1);
+            let forced=-1;
+            if(osz===1)forced=((me===1)?winSetO:winSetX).values().next().value;
+            if(ply>MAXDEPTH+2)return evalSide(me);
+
+            /* bảng chuyển vị */
+            let ttMove=-1;
+            const tte=TT.get(hash);
+            if(tte!==undefined){
+              ttUnpack(tte);ttMove=_tm;
+              if(_td>=depth){
+                let s=_ts;
+                if(s>MATE_T)s-=ply;else if(s<-MATE_T)s+=ply;
+                if(_tf===0)return s;
+                if(_tf===1&&s>=beta)return s;
+                if(_tf===2&&s<=alpha)return s;
+              }
+            }
+
+            if(depth<=0){
+              if(forced<0)return evalSide(me);
+              depth=1;                         // đường cưỡng chế: cứ đi tiếp cho chắc
+            }
+            if(depth>MAXDEPTH)depth=MAXDEPTH;
+
+            const V=moveBuf(ply).v;
+            let n;
+            if(forced>=0){V[0]=forced;n=1;}
+            else{
+              n=genMoves(me,widthFor(depth,ply),ply);
+              if(n===0)return evalSide(me);
+            }
+            if(ttMove>=0){                     // nước TT lên đầu danh sách
+              for(let i=n-1;i>0;i--){
+                if(V[i]===ttMove){
+                  for(let q=i;q>0;q--)V[q]=V[q-1];
+                  V[0]=ttMove;break;
+                }
+              }
+            }
+
+            let best=-INF,bm=-1,a=alpha;
+            for(let i=0;i<n;i++){
+              const j=V[i];
+              const made=place(j,me);
+              let v;
+              if(made)v=WINV-ply;             // đặt xong có 4 liền → thắng luôn
+              else v=-negamax(depth-1,-beta,-a,opp(me),ply+1);
+              unplace(j,me);
+              if(aborted)return 0;
+              if(v>best){best=v;bm=j;}
+              if(best>a)a=best;
+              if(a>=beta){                     // cắt tỉa → ghi nhớ killer + history
+                if(histT[j*2+me]<16000000)histT[j*2+me]+=depth*depth;
+                killers[ply*2+1]=killers[ply*2];killers[ply*2]=j;
+                break;
+              }
+            }
+            if(bm>=0){
+              let ss=best;
+              if(ss>MATE_T)ss+=ply;else if(ss<-MATE_T)ss-=ply;
+              TT.set(hash,ttPack(depth,best<=alpha?2:(best>=beta?1:0),ss,bm));
+            }
+            return best;
+          }
+          function opp(me){return 3-me;}
+
+          /* ------------------- tìm kiếm ở gốc (PVS, giữ nước tốt lên đầu) ------------------- */
+          function rootSearch(depth,me,prevBest){
+            const opp2=3-me;
+            let n=genMoves(me,24,0);
+            const V=moveBuf(0).v;
+            if(n===0)return{score:0,move:-1};
+            if(prevBest>=0){
+              for(let i=n-1;i>0;i--){
+                if(V[i]===prevBest){
+                  for(let q=i;q>0;q--)V[q]=V[q-1];
+                  V[0]=prevBest;break;
+                }
+              }
+            }
+            let a=-INF,best=-INF,bm=-1;
+            for(let i=0;i<n;i++){
+              const j=V[i];
+              const made=place(j,me);
+              let v;
+              if(made)v=WINV;
+              else if(i===0)v=-negamax(depth-1,-INF,-a,opp2,1);
+              else{
+                v=-negamax(depth-1,-a-1,-a,opp2,1);         // cửa sổ hẹp (PVS)
+                if(v>a&&!aborted)v=-negamax(depth-1,-INF,-a,opp2,1); // fail-high → tìm lại đủ
+              }
+              unplace(j,me);
+              if(aborted)break;
+              if(v>best){best=v;bm=j;if(v>a)a=v;}
+            }
+            return{score:best,move:bm};
+          }
+
+          /* ============================================================================
+             VCF — Victory by Continuous Fours: chuỗi nước MỖI nước đều tạo "bốn hờ",
+             đối thủ buộc phải chặn, đến khi tạo "bốn hờ KÉP" (2 win cell) là thắng chắc.
+             Chỉ đi theo chuỗi cưỡng chế nên rất rẻ nhưng thấy xa tới 26 nước.
+             ========================================================================== */
+          function vcf(me,depth){
+            if(depth<=0||vcfNodes>150000)return -1;
+            vcfNodes++;
+            if((vcfNodes&1023)===0&&now()>deadline){aborted=true;return -1;}
+            const opp2=3-me;
+            const list=[...candSet];          // snapshot: candSet đổi khi đặt/gỡ quân
+            for(let li=0;li<list.length;li++){
+              const j=list[li];
+              if(board[j]!==0)continue;
+              if(hAtkVal(j,me)<12000)continue;   // chỉ thử nước TẠO "bốn hờ"
+              place(j,me);
+              let ok=false;
+              const wme=(me===1)?winSetX.size:winSetO.size;
+              const wop=(me===1)?winSetO.size:winSetX.size;
+              if(wme>=2&&wop===0)ok=true;                        // bốn hờ kép → chắc thắng
+              else if(wme===1&&wop===0){
+                const eset=(me===1)?winSetX:winSetO;
+                const block=eset.values().next().value;          // địch buộc chặn tại này
+                const made2=place(block,opp2);
+                if(!made2){                                     // địch không thắng ngược
+                  const wop2=(opp2===1)?winSetX.size:winSetO.size;
+                  if(wop2===0){                                 // nước chặn không tạo bốn ngược
+                    const wme2=(me===1)?winSetX.size:winSetO.size;
+                    if(wme2>0)ok=true;                          // còn sót win cell → thắng
+                    else{const r=vcf(me,depth-2);if(r>=0)ok=true;}
+                  }
+                }
+                unplace(block,opp2);
+              }
+              unplace(j,me);
+              if(ok)return j;
+            }
+            return -1;
+          }
+
+          /* ------------------ dò biến (principal variation) từ TT ------------------ */
+          function collectPV(j0,me){
+            const pv=[],undo=[];
+            let p=j0,side=me,guard=0;
+            while(p>=0&&guard++<10){
+              undo.push([p,side]);
+              pv.push([gy0+((p/N)|0),gx0+(p%N)]);
+              const made=place(p,side);
+              if(made)break;
+              const tte=TT.get(hash);
+              if(tte===undefined)break;
+              ttUnpack(tte);
+              if(_tm<0||board[_tm]!==0)break;
+              p=_tm;side=3-side;
+            }
+            for(let i=undo.length-1;i>=0;i--)unplace(undo[i][0],undo[i][1]);
+            return pv;
+          }
+
+          /* ============================================================================
+             THINK — đầu vào: lịch sử [[r,c,p],...] + bên cần đi + ngân sách thời gian
+             Đầu ra: nước tốt nhất + thống kê. Luôn trả nước HỢP LỆ (ô trống).
+             ========================================================================== */
+          function postInfo(d,score,bm,me){
+            if(!canPost)return;
+            self.postMessage({t:'info',id:jobCur,depth:d,score:score,nodes:nodes,
+              timeMs:Math.round(now()-searchT0),pv:collectPV(bm,me)});
+          }
+          function finish(j,me,extra){
+            const out={r:gy0+((j/N)|0),c:gx0+(j%N)};
+            for(const k in extra)out[k]=extra[k];
+            out.nodes=nodes;
+            out.timeMs=Math.round(now()-searchT0);
+            if(!out.pv)out.pv=collectPV(j,me);
+            return out;
+          }
+          function think(movesIn,me,timeMs,noVcf,capDepth,noise){
+            /* capDepth: trần độ sâu (bot trình diễn mức yếu ở trang /admin);
+               noise: xác suất đi nước kế tốt thay vì tốt nhất — mặc định 0 = luôn tối ưu */
+            const capD=(capDepth>0&&capDepth<MAXDEPTH)?Math.ceil(capDepth):MAXDEPTH;
+            const nse=noise>0?Math.min(.45,noise):0;
+            searchT0=now();
+            if(!movesIn||movesIn.length===0){        // bàn trống → mở trung tâm
+              return {r:0,c:0,nodes:0,timeMs:0,note:'first',score:0,depth:0,pv:[[0,0]]};
+            }
+            sync(movesIn);
+            if(TT.size>400000)TT.clear();
+            killers.fill(-1);
+            for(let i=0;i<histT.length;i++)histT[i]=(histT[i]*0.6)|0;
+            nodes=0;vcfNodes=0;aborted=false;
+            deadline=searchT0+timeMs;
+
+            /* 1. thắng ngay nếu có */
+            const mySet=me===1?winSetX:winSetO;
+            const opSet=me===1?winSetO:winSetX;
+            if(mySet.size){
+              const j=mySet.values().next().value;
+              return finish(j,me,{score:WINV-1,vcf:true,note:'win'});
+            }
+            /* 2. địch sắp thắng → buộc chặn / thua chắc */
+            if(opSet.size===1){
+              const j=opSet.values().next().value;
+              return finish(j,me,{forced:true,score:0,note:'block'});
+            }
+            if(opSet.size>1){
+              let bj=-1,bh=-1;
+              for(const j of opSet){
+                const h=hAtkVal(j,me);
+                if(h>bh){bh=h;bj=j;}
+              }
+              return finish(bj,me,{lost:true,score:-WINV,note:'lost'});
+            }
+            /* 3. thử VCF (chuỗi cưỡng chế) trước — trừ khi benchmark tắt VCF */
+            const v=noVcf?-1:vcf(me,26);
+            if(v>=0&&!aborted)return finish(v,me,{score:WINV-2,vcf:true,note:'vcf'});
+
+            /* 4. tìm kiếm chính: đào sâu dần (iterative deepening) */
+            let best=-INF,bm=-1,bd=0;
+            for(let d=2;d<=capD;d++){
+              const r=rootSearch(d,me,bm);
+              if(aborted||r.move<0)break;
+              best=r.score;bm=r.move;bd=d;
+              postInfo(d,best,bm,me);
+              if(best>MATE_T||best<-MATE_T)break;      // đã thấy trước thắng/thua
+              if(now()>deadline-80)break;              // không kịp vòng sâu hơn
+            }
+            /* 4.5 mức yếu (trang /admin): xác suất nse đi Ô NGẪU NHIÊN gần quân hiện có
+               ("tập sự đi cảm tính") — nước ăn ngay/chặn buộc phía trên vẫn giữ nguyên
+               nên không bao giờ thua một cách lố bịch, chỉ hổng xa về chiến lược */
+            if(nse>0&&bm>=0&&Math.random()<nse){
+              const alt=[];
+              for(const j of candSet)if(j!==bm&&board[j]===0)alt.push(j);
+              if(alt.length){
+                const j=alt[(Math.random()*alt.length)|0];
+                return finish(j,me,{score:0,depth:Math.min(bd||capD,capD),note:'weak'});
+              }
+            }
+            if(bm<0){
+              const n=genMoves(me,1,0);
+              bm=n>0?moveBuf(0).v[0]:centerIdx();
+              best=0;
+            }
+            return finish(bm,me,{score:best,depth:bd,note:'search'});
+          }
+
+          /* ============================================================================
+             TỰ KIỂM TRỮ — chạy ngẫu nhiên, sau mỗi nước: unplace rồi so sánh toàn bộ
+             trạng thái; định kỳ tính lại win cell + điểm pattern từ đầu để đối chiếu.
+             ========================================================================== */
+          function fullWinsets(){
+            const tx=new Int16Array(N*N),to=new Int16Array(N*N);
+            for(let w=0;w<Wn;w++){
+              const b=w*4;let x=0,o=0,e=-1;
+              for(let k=0;k<4;k++){
+                const v=board[winFlat[b+k]];
+                if(v===1)x++;else if(v===2)o++;else e=winFlat[b+k];
+              }
+              if(x===3&&o===0)tx[e]++;
+              if(o===3&&x===0)to[e]++;
+            }
+            for(let i=0;i<N*N;i++){
+              if(tx[i]!==wcX[i])return 'wcX@'+i+' '+tx[i]+'!='+wcX[i];
+              if(to[i]!==wcO[i])return 'wcO@'+i+' '+to[i]+'!='+wcO[i];
+            }
+            const sx=new Set(),so=new Set();
+            for(let i=0;i<N*N;i++){if(wcX[i]>0)sx.add(i);if(wcO[i]>0)so.add(i);}
+            if(sx.size!==winSetX.size)return 'setX.size';
+            if(so.size!==winSetO.size)return 'setO.size';
+            for(const v of sx)if(!winSetX.has(v))return 'setX@'+v;
+            for(const v of so)if(!winSetO.has(v))return 'setO@'+v;
+            return null;
+          }
+          function stonePatIdx(j){
+            const r=(j/N)|0,c=j%N,p=board[j];let s=0;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];let best=0;
+              for(let os=-3;os<=0;os++){
+                let own=0,other=0;
+                for(let k=0;k<4;k++){
+                  const rr=r+(os+k)*dr,cc=c+(os+k)*dc;
+                  if(rr<0||rr>=N||cc<0||cc>=N)continue;
+                  const v=board[rr*N+cc];
+                  if(v===p)own++;else if(v)other++;
+                }
+                if(!other&&WVAL[own]>best)best=WVAL[own];
+              }
+              s+=best;
+            }
+            return s;
+          }
+          function fullScores(){
+            let sx=0,so=0;
+            for(let i=0;i<N*N;i++){
+              const v=board[i];
+              if(v===1)sx+=stonePatIdx(i);
+              else if(v===2)so+=stonePatIdx(i);
+            }
+            return (sx===scoreX&&so===scoreO)?null:('diem '+sx+'/'+scoreX+' '+so+'/'+scoreO);
+          }
+          function selfTest(games){
+            let seed=0x1234abcd;
+            const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
+            let checks=0;const fail={v:null};
+            const snap=()=>({h:hash,sx:scoreX,so:scoreO,
+              wcX:wcX.slice(),wcO:wcO.slice(),nb:nbcnt.slice(),cs:new Set(candSet),
+              bx:board.slice(),wx:new Set(winSetX),wo:new Set(winSetO)});
+            const eq=(a,b)=>{
+              if(a.h!==b.h)return 'hash';
+              if(a.sx!==b.sx)return 'scoreX';
+              if(a.so!==b.so)return 'scoreO';
+              for(let i=0;i<a.wcX.length;i++)if(a.wcX[i]!==b.wcX[i])return 'wcX@'+i;
+              for(let i=0;i<a.wcO.length;i++)if(a.wcO[i]!==b.wcO[i])return 'wcO@'+i;
+              for(let i=0;i<a.nb.length;i++)if(a.nb[i]!==b.nb[i])return 'nbcnt@'+i;
+              for(let i=0;i<a.bx.length;i++)if(a.bx[i]!==b.bx[i])return 'board@'+i;
+              if(a.cs.size!==b.cs.size)return 'cand.size';
+              for(const v of a.cs)if(!b.cs.has(v))return 'cand@'+v;
+              if(a.wx.size!==b.wx.size)return 'wsX.size';
+              if(a.wo.size!==b.wo.size)return 'wsO.size';
+              for(const v of a.wx)if(!b.wx.has(v))return 'wsX@'+v;
+              for(const v of a.wo)if(!b.wo.has(v))return 'wsO@'+v;
+              return null;
+            };
+            for(let g=0;g<games&&!fail.v;g++){
+              rebuildAll([]);
+              let side=1;
+              place(centerIdx(),side);          // quân mở đầu
+              side=3-side;
+              for(let mv=0;mv<90&&!fail.v;mv++){
+                if(!candSet.size)break;
+                const arr=[...candSet];
+                const j=arr[(rnd()*arr.length)|0];
+                const before=snap();
+                const made=place(j,side);
+                unplace(j,side);
+                const bad=eq(before,snap());      // unplace phải khôi phục 100%
+                checks++;
+                if(bad){fail.v='unplace khong phuc hoi: '+bad+' (game '+g+', nuoc '+mv+')';break;}
+                place(j,side);
+                if(made)break;                     // có 4 liền thì kết thúc ván test
+                if(mv%7===3){const b2=fullWinsets();if(b2){fail.v='winset: '+b2;break;}}
+                if(mv%9===5){const b3=fullScores();if(b3){fail.v='score: '+b3;break;}}
+                side=3-side;
+              }
+            }
+            rebuildAll([]);   // dọn bàn cờ sau khi test
+            return {ok:!fail.v,checks:checks,fail:fail.v};
+          }
+
+          /* ------------------------------ export / hook ------------------------------ */
+          const ENGINE={
+            think:think,selfTest:selfTest,ttPack:ttPack,ttUnpack:ttUnpack,
+            ttTest:function(d,f,s,m){const v=ttPack(d,f,s,m);ttUnpack(v);
+              return _td===d&&_tf===f&&_ts===s&&_tm===m;},
+            /* chỉ dùng để đo hiệu năng: chạy rootSearch thuần, không phím tắt think() */
+            bench:function(moves,me,depth,timeMs){
+              searchT0=now();nodes=0;aborted=false;deadline=now()+timeMs;
+              sync(moves);
+              killers.fill(-1);
+              const r=rootSearch(depth,me,-1);
+              return {nodes:nodes,score:r.score,move:r.move,timeMs:now()-searchT0};
+            },
+            dbg:function(){
+              return {N:N,gx0:gx0,gy0:gy0,Wn:Wn,applied:applied.slice(),
+                scoreX:scoreX,scoreO:scoreO,hash:hash,
+                winX:new Set(winSetX),winO:new Set(winSetO)};
+            }
+          };
+          if(typeof globalThis!=='undefined')globalThis.XO_ENGINE=ENGINE;
+          if(typeof module!=='undefined'&&module.exports)module.exports=ENGINE;
+
+          /* chạy trong Web Worker: nhận yêu cầu từ luồng chính */
+          if(canPost&&typeof self.addEventListener==='function'){
+            self.addEventListener('message',function(e){
+              const m=e.data||{};
+              if(m.t!=='think')return;
+              jobCur=m.id|0;
+              let out;
+              try{out=think(m.moves||[],(m.player===2?2:1),m.time||1600,!!m.noVcf,m.cap|0,+m.noise||0);}
+              catch(err){out={r:0,c:0,err:String(err&&err.message||err)};}
+              out.t='move';out.id=m.id;out.kind=m.kind||'bot';
+              self.postMessage(out);
+            });
+          }
+          })();
+          </script>
+          <script>
+          /* ============================================================================
+             XO BÁ ĐẠO v2 — GIAO DIỆN CHÍNH (canvas, bản đồ vô hạn)
+             • Engine chạy trong Web Worker (1 luồng duy nhất) — UI không bao giờ khựng
+             • Pan/zoom kiểu Google Maps: kéo 1 ngón, chụm 2 ngón, cuộn chuột, quán tính
+             • Chọn ai đi trước: X luôn đi trước theo luật — bạn hoặc bot cầm X
+             ========================================================================== */
+          'use strict';
+          (function(){
+
+          /* ------------------------------ tiện ích ------------------------------ */
+          const $=id=>document.getElementById(id);
+          const DIRS4=[[0,1],[1,0],[1,1],[1,-1]];
+          const WINV=1000000,MATE=980000;
+          const KOF=(r,c)=>(r+50000)*100001+(c+50000);   // khóa ô, bản đồ vô hạn (±50k ô)
+          const pick=a=>a[Math.random()*a.length|0];
+          const msgEl=$('msg'),statEl=$('stat');
+          function msg(s){msgEl.textContent=s;}
+
+          /* ------------------------------ bảng màu ------------------------------ */
+          let TH={};
+          function readTheme(){
+            const cs=getComputedStyle(document.documentElement);
+            const g=n=>cs.getPropertyValue(n).trim();
+            TH={bg:g('--bg'),fg:g('--fg'),card:g('--card'),line:g('--line'),
+                x:g('--x'),o:g('--o'),hl:g('--hl'),last:g('--last'),dim:g('--dim')};
+          }
+          function onTheme(){readTheme();requestDraw();}
+          readTheme();
+          const mq=matchMedia('(prefers-color-scheme: dark)');
+          if(mq.addEventListener)mq.addEventListener('change',onTheme);
+          else if(mq.addListener)mq.addListener(onTheme);
+
+          /* --------------------------- trạng thái ván --------------------------- */
+          let humanP=2;              // 1=X, 2=O — quân của NGƯỜI (mặc định bot cầm X đi trước)
+          let stonesArr=[];          // lịch sử nước đi theo thứ tự {r,c,p}
+          let stonesMap=new Map();   // tra ô nhanh
+          let over=false,busy=false,hThreat=false;
+          let winLine=null,hoverCell=null,hintPulse=null;
+          let jobId=0;
+          let score={w:0,l:0};
+          try{const s=JSON.parse(localStorage.getItem('xo2-score'));if(s&&s.w>=0)score=s;}catch(e){}
+
+          const botP=()=>3-humanP;
+          const histDump=()=>stonesArr.map(s=>[s.r,s.c,s.p]);
+
+          /* --------------------------- Web Worker --------------------------- */
+          let worker=null;
+          const aiSrc=$('ai-src').textContent;
+          try{
+            const url=URL.createObjectURL(new Blob([aiSrc],{type:'text/javascript'}));
+            worker=new Worker(url);
+            worker.onmessage=e=>onEngineMsg(e.data);
+            worker.onerror=()=>msg('Worker trục trặc, chuyển sang dự phòng…');
+          }catch(e){
+            /* trình duyệt cổ — chạy engine ngay trên luồng chính với ngân sách nhỏ */
+            try{(new Function(aiSrc))();}catch(e2){}
+          }
+          function ask(kind,player,time){
+            jobId++;
+            const payload={t:'think',id:jobId,moves:histDump(),player:player,time:time,kind:kind};
+            if(worker){
+              worker.postMessage(payload);
+            }else if(globalThis.XO_ENGINE){
+              setTimeout(()=>{
+                let r;
+                try{r=globalThis.XO_ENGINE.think(payload.moves,player,time||500);}
+                catch(e){r={r:0,c:0,err:String(e)};}
+                r.t='move';r.id=jobId;r.kind=kind;
+                onEngineMsg(r);
+              },30);
+            }else{
+              msg('Trình duyệt không hỗ trợ Worker 😢');
+            }
+          }
+          function onEngineMsg(m){
+            if(!m||m.id!==jobId)return;                     // kết quả cũ — bỏ qua
+            if(m.t==='info'){
+              if(busy)stat(m);
+              return;
+            }
+            if(m.t!=='move'||m.kind==='hint')return handleHint(m);
+            /* ---- bot vừa đi ---- */
+            if(m.err){busy=false;msg('Bot trục trặc 😵 bấm Ván mới thử lại nhé');updateButtons();return;}
+            if(stonesMap.get(KOF(m.r,m.c))!==undefined){busy=false;msg('Bot trả nước lạ 🤔 bấm Ván mới nhé');updateButtons();return;}
+            placeStone(m.r,m.c,botP());
+            busy=false;hintPulse=null;
+            const win=winAt(m.r,m.c,botP());
+            if(win){endGame(botP(),win);stat(m);return;}
+            stat(m);
+            const botWin=winCellOf(botP()),youWin=winCellOf(humanP);
+            if(m.lost)msg(pick(TAUNT.lost));
+            else if(botWin)msg(pick(TAUNT.threat));
+            else if(youWin)msg(pick(TAUNT.oppWin));
+            else if(hThreat&&!youWin)msg(pick(TAUNT.blocked));
+            else msg(pick(TAUNT.turn)+' ('+(humanP===1?'X':'O')+')');
+            ensureVisible(m.r,m.c);
+            updateButtons();
+            requestDraw();
+          }
+          function handleHint(m){
+            if(m.err){msg('Gợi ý lỗi 😵');return;}
+            hintPulse={r:m.r,c:m.c,t0:performance.now()};
+            msg('Này, đánh ô đang nhấp nháy này 😉');
+            stat(m);
+            updateButtons();
+            requestDraw();
+          }
+
+          /* --------------------------- luồng ván --------------------------- */
+          function placeStone(r,c,p){
+            stonesArr.push({r:r,c:c,p:p});
+            stonesMap.set(KOF(r,c),p);
+            requestDraw();
+          }
+          function winAt(r,c,p){
+            for(let d=0;d<4;d++){
+              const dr=DIRS4[d][0],dc=DIRS4[d][1];
+              const cells=[[r,c]];
+              for(const s of[1,-1]){
+                let rr=r+dr*s,cc=c+dc*s;
+                while(stonesMap.get(KOF(rr,cc))===p){cells.push([rr,cc]);rr+=dr*s;cc+=dc*s;}
+              }
+              if(cells.length>=4)return cells;
+            }
+            return null;
+          }
+          function winCellOf(p){                    // ô trống mà p đặt vào là thắng luôn
+            for(let i=stonesArr.length-1;i>=0;i--){
+              const s=stonesArr[i];if(s.p!==p)continue;
+              for(let d=0;d<4;d++){
+                const dr=DIRS4[d][0],dc=DIRS4[d][1];
+                for(let os=-3;os<=0;os++){
+                  let own=0,other=0,emp=null;
+                  for(let k=0;k<4;k++){
+                    const rr=s.r+(os+k)*dr,cc=s.c+(os+k)*dc;
+                    const v=stonesMap.get(KOF(rr,cc));
+                    if(v===p)own++;else if(v)other++;else emp=[rr,cc];
+                  }
+                  if(own===3&&!other&&emp)return emp;
+                }
+              }
+            }
+            return null;
+          }
+          function humanPlay(r,c){
+            if(over||busy)return;
+            if(stonesMap.get(KOF(r,c))!==undefined)return;
+            hintPulse=null;
+            placeStone(r,c,humanP);
+            const win=winAt(r,c,humanP);
+            if(win){endGame(humanP,win);return;}
+            botTurn();
+          }
+          function botTurn(){
+            busy=true;updateButtons();
+            hThreat=!!winCellOf(humanP);
+            msg(pick(TAUNT.think));
+            ask('bot',botP(),1600);
+          }
+          function endGame(winner,line){
+            over=true;busy=false;winLine=line;hintPulse=null;hoverCell=null;
+            if(winner===humanP){score.w++;msg(pick(TAUNT.lose));}
+            else{score.l++;msg(pick(TAUNT.win));}
+            try{localStorage.setItem('xo2-score',JSON.stringify(score));}catch(e){}
+            updateButtons();requestDraw();
+          }
+          function newGame(){
+            jobId++;
+            over=false;busy=false;winLine=null;hoverCell=null;hintPulse=null;
+            stonesArr=[];stonesMap=new Map();
+            camHome(true);
+            if(humanP===1){
+              msg('Bạn cầm X đi trước — đánh đâu cũng được 😎');
+            }else{
+              busy=true;
+              msg(pick(TAUNT.first));
+              setTimeout(()=>{                     // bot mở quân giữa bản đồ
+                placeStone(0,0,1);busy=false;
+                msg('Bot đã mở quân. Tới lượt bạn (O)');
+                updateButtons();requestDraw();
+              },350);
+            }
+            statFresh();
+            updateButtons();
+            requestDraw();
+          }
+          function undo(){                          // gỡ cặp nước (bot + bạn)
+            if(busy||stonesArr.length<2)return;
+            jobId++;
+            stonesArr.pop();stonesArr.pop();
+            stonesMap=new Map();
+            for(const s of stonesArr)stonesMap.set(KOF(s.r,s.c),s.p);
+            over=false;winLine=null;hintPulse=null;
+            msg('Đi lại nhé, tới lượt bạn ('+(humanP===1?'X':'O')+')');
+            updateButtons();requestDraw();
+          }
+          function updateButtons(){
+            $('undo').disabled=busy||stonesArr.length<2;
+            $('hint').disabled=busy||over;
+            $('stYou').classList.toggle('on',humanP===1);
+            $('stBot').classList.toggle('on',humanP===2);
+          }
+
+          /* --------------------------- thống kê --------------------------- */
+          function fmtN(n){return n>=1000000?(n/1000000).toFixed(1)+'M':n>=1000?Math.round(n/1000)+'k':''+n;}
+          function stat(m){
+            let s='Sâu '+(m.depth||'?')+' · '+fmtN(m.nodes||0)+' nút · '+(((m.timeMs||0)/1000).toFixed(1))+'s';
+            if(m.vcf)s+=' · chuỗi cưỡng chế ⚡';
+            if(m.score>MATE)s+=' · bot tính ra đường thắng sau ~'+Math.max(1,Math.ceil((WINV-m.score)/2))+' nước 😈';
+            else if(m.score<-MATE)s+=' · nguy rồi, bot đang tìm đường sống 😬';
+            s+=' · Bạn '+score.w+'–'+score.l+' Bot';
+            statEl.textContent=s;
+          }
+          function statFresh(){
+            statEl.textContent='Phiên này: Bạn '+score.w+' – '+score.l+' Bot · Bot luôn ở mức Thần Cờ 🧠';
+          }
+
+          /* --------------------------- canvas + camera --------------------------- */
+          const vp=$('vp'),cv=$('cv'),ctx=cv.getContext('2d');
+          let S=46;                 // px trên một ô
+          let tx=0,ty=0;            // pan: screen = world + (tx,ty)
+          let vw=0,vh=0,dpr=1;
+          let camAnim=null,zoomAnim=null;
+
+          function resize(){
+            vw=vp.clientWidth;vh=vp.clientHeight;
+            dpr=Math.min(2,window.devicePixelRatio||1);
+            cv.width=Math.max(1,Math.round(vw*dpr));
+            cv.height=Math.max(1,Math.round(vh*dpr));
+            requestDraw();
+          }
+          addEventListener('resize',resize);
+
+          function cellFromScreen(mx,my){
+            return {r:Math.floor((my-ty)/S),c:Math.floor((mx-tx)/S)};
+          }
+          function camCenter(r,c,animate){
+            const ntx=vw/2-(c+0.5)*S,nty=vh/2-(r+0.5)*S;
+            if(animate){camAnim={t0:performance.now(),dur:320,x0:tx,y0:ty,x1:ntx,y1:nty};requestDraw();}
+            else{tx=ntx;ty=nty;requestDraw();}
+          }
+          function camHome(animate){
+            const s=stonesArr.length?stonesArr[stonesArr.length-1]:{r:0,c:0};
+            camCenter(s.r,s.c,animate);
+          }
+          function zoomAt(mx,my,f){
+            const ns=Math.max(13,Math.min(120,S*f));
+            const k=ns/S;
+            tx=mx-(mx-tx)*k;ty=my-(my-ty)*k;S=ns;
+            requestDraw();
+          }
+          function zoomCenter(f){
+            const ns=Math.max(13,Math.min(120,S*f));
+            const mx=vw/2,my=vh/2,k=ns/S;
+            zoomAnim={t0:performance.now(),dur:240,s0:S,s1:ns,
+              x0:tx,y0:ty,x1:mx-(mx-tx)*k,y1:my-(my-ty)*k};
+            requestDraw();
+          }
+          function ensureVisible(r,c){
+            const sx=tx+(c+0.5)*S,sy=ty+(r+0.5)*S,m=70;
+            if(sx<m||sy<m||sx>vw-m||sy>vh-m)camCenter(r,c,true);
+          }
+
+          /* --------------------------- vòng vẽ --------------------------- */
+          let raf=0,needDraw=true;
+          function requestDraw(){needDraw=true;if(!raf)raf=requestAnimationFrame(frame);}
+          function frame(t){
+            raf=0;
+            if(camAnim){
+              let k=(t-camAnim.t0)/camAnim.dur;
+              if(k>=1){tx=camAnim.x1;ty=camAnim.y1;camAnim=null;}
+              else{k=k*k*(3-2*k);tx=camAnim.x0+(camAnim.x1-camAnim.x0)*k;ty=camAnim.y0+(camAnim.y1-camAnim.y0)*k;}
+              needDraw=true;
+            }
+            if(zoomAnim){
+              let k=(t-zoomAnim.t0)/zoomAnim.dur;
+              if(k>=1){S=zoomAnim.s1;tx=zoomAnim.x1;ty=zoomAnim.y1;zoomAnim=null;}
+              else{k=k*k*(3-2*k);S=zoomAnim.s0+(zoomAnim.s1-zoomAnim.s0)*k;
+                tx=zoomAnim.x0+(zoomAnim.x1-zoomAnim.x0)*k;ty=zoomAnim.y0+(zoomAnim.y1-zoomAnim.y0)*k;}
+              needDraw=true;
+            }
+            const hintOn=!!hintPulse&&(performance.now()-hintPulse.t0)<5000;
+            if(hintOn)needDraw=true;
+            if(needDraw){needDraw=false;draw();}
+            if(hintOn||camAnim||zoomAnim)raf=requestAnimationFrame(frame);
+          }
+
+          function draw(){
+            ctx.setTransform(dpr,0,0,dpr,0,0);
+            ctx.fillStyle=TH.bg;
+            ctx.fillRect(0,0,vw,vh);
+            const c0=Math.floor(-tx/S)-1,c1=Math.floor((vw-tx)/S)+1;
+            const r0=Math.floor(-ty/S)-1,r1=Math.floor((vh-ty)/S)+1;
+            drawGrid(r0,r1,c0,c1);
+            for(const s of stonesArr){
+              if(s.r<r0||s.r>r1||s.c<c0||s.c>c1)continue;
+              drawStone(s);
+            }
+            if(hoverCell&&!busy&&!over)drawGhost(hoverCell.r,hoverCell.c);
+            if(hintPulse){
+              const age=performance.now()-hintPulse.t0;
+              if(age<5000)drawHint(hintPulse.r,hintPulse.c,age);
+              else hintPulse=null;
+            }
+          }
+          function drawGrid(r0,r1,c0,c1){
+            ctx.strokeStyle=TH.line;
+            if(S>=22){
+              ctx.globalAlpha=.55;ctx.lineWidth=1;
+              ctx.beginPath();
+              for(let c=c0;c<=c1;c++){
+                const x=Math.round(c*S+tx)+.5;
+                ctx.moveTo(x,0);ctx.lineTo(x,vh);
+              }
+              for(let r=r0;r<=r1;r++){
+                const y=Math.round(r*S+ty)+.5;
+                ctx.moveTo(0,y);ctx.lineTo(vw,y);
+              }
+              ctx.stroke();
+              /* trục gốc (0,0) đậm hơn chút cho định vị */
+              ctx.globalAlpha=.85;ctx.beginPath();
+              const x0=Math.round(0*S+tx)+.5,y0=Math.round(0*S+ty)+.5;
+              if(x0>=0&&x0<=vw){ctx.moveTo(x0,0);ctx.lineTo(x0,vh);}
+              if(y0>=0&&y0<=vh){ctx.moveTo(0,y0);ctx.lineTo(vw,y0);}
+              ctx.stroke();
+              ctx.globalAlpha=1;
+            }else if(S>=13){
+              /* thu nhỏ quá thì vẽ chấm bi cho gọn */
+              ctx.fillStyle=TH.line;ctx.globalAlpha=.6;
+              const step=S<18?2:1;
+              for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++){
+                if(r%step||c%step)continue;
+                ctx.fillRect(Math.round(c*S+tx),Math.round(r*S+ty),2,2);
+              }
+              ctx.globalAlpha=1;
+            }
+          }
+          function rr(x,y,w,h,r){
+            r=Math.min(r,w/2,h/2);
+            ctx.beginPath();
+            ctx.moveTo(x+r,y);
+            ctx.arcTo(x+w,y,x+w,y+h,r);
+            ctx.arcTo(x+w,y+h,x,y+h,r);
+            ctx.arcTo(x,y+h,x,y,r);
+            ctx.arcTo(x,y,x+w,y,r);
+            ctx.closePath();
+          }
+          function drawStone(s){
+            const px=tx+s.c*S,py=ty+s.r*S;
+            const pad=Math.max(1,S*0.045),side=S-pad*2,rad=Math.max(2,S*0.2);
+            const inWin=!!winLine&&winLine.some(w=>w[0]===s.r&&w[1]===s.c);
+            const isLast=!winLine&&s===stonesArr[stonesArr.length-1];
+            ctx.save();
+            if(inWin){
+              ctx.shadowColor='rgba(255,200,0,.85)';
+              ctx.shadowBlur=S*0.45;
+              ctx.fillStyle=TH.hl;
+            }else{
+              ctx.shadowColor='rgba(0,0,0,.22)';
+              ctx.shadowBlur=S*0.12;
+              ctx.shadowOffsetY=S*0.05;
+              ctx.fillStyle=isLast?TH.last:TH.card;
+            }
+            rr(px+pad,py+pad,side,side,rad);
+            ctx.fill();
+            ctx.restore();
+            if(isLast&&S>=16){
+              ctx.strokeStyle=TH.dim;ctx.globalAlpha=.55;ctx.lineWidth=1;
+              rr(px+pad,py+pad,side,side,rad);ctx.stroke();
+              ctx.globalAlpha=1;
+            }
+            ctx.fillStyle=s.p===1?TH.x:TH.o;
+            ctx.textAlign='center';ctx.textBaseline='middle';
+            if(S>=20){
+              ctx.font='800 '+Math.round(S*0.52)+'px system-ui,"Segoe UI",sans-serif';
+              ctx.fillText(s.p===1?'X':'O',px+S/2,py+S/2+S*0.04);
+            }else{
+              ctx.beginPath();
+              ctx.arc(px+S/2,py+S/2,S*0.27,0,7);
+              ctx.fill();
+            }
+          }
+          function drawGhost(r,c){
+            const px=tx+c*S,py=ty+r*S;
+            const pad=Math.max(1,S*0.045),side=S-pad*2,rad=Math.max(2,S*0.2);
+            ctx.globalAlpha=.45;
+            ctx.strokeStyle=humanP===1?TH.x:TH.o;
+            ctx.lineWidth=2;
+            rr(px+pad,py+pad,side,side,rad);ctx.stroke();
+            if(S>=20){
+              ctx.globalAlpha=.4;
+              ctx.fillStyle=humanP===1?TH.x:TH.o;
+              ctx.font='800 '+Math.round(S*0.52)+'px system-ui,sans-serif';
+              ctx.textAlign='center';ctx.textBaseline='middle';
+              ctx.fillText(humanP===1?'X':'O',px+S/2,py+S/2+S*0.04);
+            }
+            ctx.globalAlpha=1;
+          }
+          function drawHint(r,c,age){
+            const cx=tx+(c+0.5)*S,cy=ty+(r+0.5)*S;
+            const ph=(age%1100)/1100;
+            ctx.save();
+            ctx.strokeStyle=TH.o;
+            ctx.lineWidth=Math.max(2,S*0.08);
+            ctx.globalAlpha=Math.max(.15,.9*(1-ph));
+            ctx.beginPath();
+            ctx.arc(cx,cy,S*(0.3+0.28*ph),0,7);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          /* --------------------------- điều khiển cảm ứng --------------------------- */
+          const ptrs=new Map();
+          let moved=0,vx=0,vy=0,lastT=0,pinchD=1,inertia=0;
+          vp.addEventListener('pointerdown',e=>{
+            vp.setPointerCapture(e.pointerId);
+            ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now();}
+            else if(ptrs.size===2){
+              const p=[...ptrs.values()];
+              pinchD=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y)||1;
+              moved=99;
+            }
+            cancelAnimationFrame(inertia);
+            camAnim=null;zoomAnim=null;
+            hoverCell=null;
+          });
           vp.addEventListener('pointermove',e=>{
             const p=ptrs.get(e.pointerId);
-            if(!p){if(e.pointerType==='mouse'){hover=cellAt(e.clientX,e.clientY);dirty=true}return}
-            if(ptrs.size===1){const dx=e.clientX-p.x,dy=e.clientY-p.y;moved+=Math.abs(dx)+Math.abs(dy);
-              if(moved>8){ox+=dx;oy+=dy;dirty=true;vp.classList.add('drag');
-                const t=performance.now(),dt=Math.max(1,t-lastT);vx=dx/dt*16;vy=dy/dt*16;lastT=t}
-              p.x=e.clientX;p.y=e.clientY}
-            else if(ptrs.size===2){const old=mid();p.x=e.clientX;p.y=e.clientY;const d=dist(),m=mid(),r=vp.getBoundingClientRect();
-              zoomAt(m.x-r.left,m.y-r.top,d/pinch);ox+=m.x-old.x;oy+=m.y-old.y;pinch=d;dirty=true}});
-          function glide(){vx*=.93;vy*=.93;if(Math.abs(vx)+Math.abs(vy)<.3)return;ox+=vx;oy+=vy;dirty=true;inertia=requestAnimationFrame(glide)}
-          function release(e,tap){if(!ptrs.has(e.pointerId))return;
-            const one=ptrs.size===1;ptrs.delete(e.pointerId);vp.classList.remove('drag');
-            if(one){if(moved<=8){if(tap){const[x,y]=cellAt(e.clientX,e.clientY);human(x,y)}}
-              else if(performance.now()-lastT<80)inertia=requestAnimationFrame(glide)}}
+            if(!p){                              // rê chuột khi chưa chạm → xem trước
+              if(e.pointerType==='mouse')updateHover(e.clientX,e.clientY);
+              return;
+            }
+            if(ptrs.size===1){
+              const dx=e.clientX-p.x,dy=e.clientY-p.y;
+              p.x=e.clientX;p.y=e.clientY;
+              moved+=Math.abs(dx)+Math.abs(dy);
+              if(moved>8){
+                tx+=dx;ty+=dy;
+                vp.classList.add('drag');
+                const t=performance.now(),dt=Math.max(1,t-lastT);
+                vx=dx/dt*16;vy=dy/dt*16;lastT=t;
+                requestDraw();
+              }
+            }else if(ptrs.size===2){
+              p.x=e.clientX;p.y=e.clientY;
+              const q=[...ptrs.values()];
+              const d=Math.hypot(q[0].x-q[1].x,q[0].y-q[1].y)||1;
+              const mx=(q[0].x+q[1].x)/2,my=(q[0].y+q[1].y)/2;
+              const rect=vp.getBoundingClientRect();
+              zoomAt(mx-rect.left,my-rect.top,d/pinchD);
+              pinchD=d;
+            }
+          });
+          function glide(){
+            vx*=.93;vy*=.93;
+            if(Math.abs(vx)+Math.abs(vy)<.3)return;
+            tx+=vx;ty+=vy;
+            requestDraw();
+            inertia=requestAnimationFrame(glide);
+          }
+          function release(e,tap){
+            if(!ptrs.has(e.pointerId))return;
+            const wasOne=ptrs.size===1;
+            ptrs.delete(e.pointerId);
+            vp.classList.remove('drag');
+            if(wasOne){
+              if(moved<=8){
+                if(tap){
+                  const rect=vp.getBoundingClientRect();
+                  const cell=cellFromScreen(e.clientX-rect.left,e.clientY-rect.top);
+                  humanPlay(cell.r,cell.c);
+                  updateHover(e.clientX,e.clientY);
+                }
+              }else if(performance.now()-lastT<80){
+                inertia=requestAnimationFrame(glide);
+              }
+            }
+          }
           vp.addEventListener('pointerup',e=>release(e,true));
           vp.addEventListener('pointercancel',e=>release(e,false));
-          vp.addEventListener('pointerleave',()=>{hover=null;dirty=true});
-          vp.addEventListener('wheel',e=>{e.preventDefault();const r=vp.getBoundingClientRect();
-            zoomAt(e.clientX-r.left,e.clientY-r.top,Math.exp(-e.deltaY*.0015))},{passive:false});
-          window.addEventListener('resize',resize);
-          matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{colors();dirty=true});
-          function glideTo(x,y,z){cancelAnimationFrame(anim);const a=[ox,oy,sc],t0=performance.now();
-            const step=t=>{const k=Math.min(1,(t-t0)/300),e=1-Math.pow(1-k,3);
-              sc=a[2]+((z||a[2])-a[2])*e;const cs=CELL*sc;
-              ox=a[0]+(W/2-(x+.5)*cs-a[0])*e;oy=a[1]+(H/2-(y+.5)*cs-a[1])*e;dirty=true;if(k<1)anim=requestAnimationFrame(step)};
-            anim=requestAnimationFrame(step)}
-          function ensureVisible(x,y){const cs=CELL*sc,sx=ox+(x+.5)*cs,sy=oy+(y+.5)*cs,m=70;
-            if(sx<m||sy<m||sx>W-m||sy>H-m)glideTo(x,y)}
-          document.getElementById('ctr').onclick=()=>glideTo(last?last[0]:0,last?last[1]:0);
-          document.getElementById('zi').onclick=()=>zoomAt(W/2,H/2,1.3);
-          document.getElementById('zo').onclick=()=>zoomAt(W/2,H/2,1/1.3);
+          vp.addEventListener('pointerleave',e=>{if(!ptrs.size)setHover(null);});
+          vp.addEventListener('wheel',e=>{
+            e.preventDefault();
+            const rect=vp.getBoundingClientRect();
+            zoomAt(e.clientX-rect.left,e.clientY-rect.top,Math.exp(-e.deltaY*0.0015));
+          },{passive:false});
+          function updateHover(cx,cy){
+            const rect=vp.getBoundingClientRect();
+            const mx=cx-rect.left,my=cy-rect.top;
+            if(mx<0||my<0||mx>vw||my>vh){setHover(null);return;}
+            const cell=cellFromScreen(mx,my);
+            let nh=null;
+            if(!busy&&!over&&stonesMap.get(KOF(cell.r,cell.c))===undefined)nh=cell;
+            setHover(nh);
+          }
+          function setHover(nh){
+            if(!nh&&!hoverCell)return;
+            if(nh&&hoverCell&&nh.r===hoverCell.r&&nh.c===hoverCell.c)return;
+            hoverCell=nh;
+            requestDraw();
+          }
 
-          // ---- luật chơi ----
-          const at=(x,y)=>{const v=map.get(key(x,y));return v||0};
-          function lineOf(x,y,s){
-            for(const[dx,dy]of[[1,0],[0,1],[1,1],[1,-1]]){
-              const ln=[key(x,y)];
-              for(const g of[1,-1]){let k=1;while(at(x+g*k*dx,y+g*k*dy)===s){ln.push(key(x+g*k*dx,y+g*k*dy));k++}}
-              if(ln.length>=4)return ln}
-            return null}
-          function add(x,y,s){map.set(key(x,y),s);list.push({x,y,s});last=[x,y];
-            const ln=lineOf(x,y,s);dirty=true;
-            if(ln){over=true;win=ln;msg.textContent=s===humanSide?'🎉 Bạn thắng! Hiếm có khó tìm đó.':'🤖 Bot thắng! Gà quá bạn ơi 😜';return true}
-            return false}
-          function human(x,y){
-            if(over||busy||Math.abs(x)>LIM||Math.abs(y)>LIM||map.has(key(x,y)))return;
-            if(add(x,y,humanSide))return;
-            busy=true;msg.textContent=pick(taunt.think);stat.textContent='';
-            wk.postMessage({t:'think',s:botSide,ms:BOT_MS,x,y,hs:humanSide})}
-          function newWorker(){
-            if(wk)wk.terminate();wk=new Worker('worker.js');
-            wk.onmessage=e=>{const m=e.data;busy=false;
-              if(add(m.x,m.y,botSide))return;ensureVisible(m.x,m.y);
-              msg.textContent=m.t?pick(taunt.threat):'Tới lượt bạn ('+me()+')';
-              stat.textContent='Bot: sâu '+(m.d>=99?'VCF':m.d)+' · '+m.n.toLocaleString()+' nút · '+m.ms+'ms'}}
-          function reset(){
-            newWorker();list.length=0;map.clear();over=false;last=null;win=null;sc=1;stat.textContent='';
-            humanSide=firstMode==='human'?1:2;botSide=3-humanSide;center(0,0);
-            if(firstMode==='human'){busy=false;msg.textContent='Bạn đi trước (X) – chạm vào ô bất kỳ'}
-            else{busy=true;msg.textContent='Bot đi trước nha 😎';wk.postMessage({t:'think',s:botSide,ms:BOT_MS})}}
-          function setMode(m){firstMode=m;
-            document.getElementById('fh').classList.toggle('on',m==='human');
-            document.getElementById('fb').classList.toggle('on',m==='bot');reset()}
-          document.getElementById('fh').onclick=()=>setMode('human');
-          document.getElementById('fb').onclick=()=>setMode('bot');
-          document.getElementById('new').onclick=reset;
-          resize();reset();
+          /* --------------------------- các nút --------------------------- */
+          $('new').onclick=()=>newGame();
+          $('undo').onclick=()=>undo();
+          $('hint').onclick=()=>{
+            if(busy||over)return;
+            msg('Đang tìm nước hay cho bạn…');
+            ask('hint',humanP,700);
+          };
+          $('ctr').onclick=()=>camHome(true);
+          $('zi').onclick=()=>zoomCenter(1.3);
+          $('zo').onclick=()=>zoomCenter(1/1.3);
+          $('stYou').onclick=()=>{if(humanP!==1){humanP=1;newGame();}};
+          $('stBot').onclick=()=>{if(humanP!==2){humanP=2;newGame();}};
+
+          /* --------------------------- khởi động --------------------------- */
+          const TAUNT={
+            first:['Bot đi trước nha 😎','Xin phép mở quân trước nhé 😏'],
+            think:['Hmm… đang nghĩ cách lươn 😏','Đang diễn sâu mấy chục nước đó 🤖','Khoan, để bot giăng bẫy đã…','CPU nóng máy lên rồi đây 🔥'],
+            threat:['Ba mở rồi nha! 😈','Cẩn thận đó, chặn đi!','Hai đường luôn, chịu chưa? 😎','Xong phim nha bạn ơi 🍿'],
+            blocked:['Chặn khéo đấy 😤','May cho bạn đó…','Tưởng vậy là được à? 🤨'],
+            oppWin:['Ơ… bạn có nước thắng kìa, bot phải chặn 🧱','Suýt nữa thì xong, chặn liền ✋'],
+            turn:['Tới lượt bạn','Đi đi, đừng sợ 😏','Còn dài lắm, từ từ…'],
+            win:['🤖 Bot thắng! Gà quá bạn ơi 😜','Bot thắng! Ráng lên nha 🐣','Thua rồi nè, chơi lại đi 😝'],
+            lose:['🎉 Bạn thắng! Hiếm có khó tìm đó.','Ủa?? Bạn thắng thật á?! 🫡 Bot xin thua…'],
+            lost:['Bot thua chắc rồi… 😱 nhưng vẫn chơi tới cùng!']
+          };
+
+          resize();
+          updateButtons();
+          newGame();
+
+          /* hook nhỏ tiện debug / thử nghiệm tự động */
+          globalThis.__xo={
+            play:humanPlay,
+            state:()=>({stones:stonesArr.slice(),busy:busy,over:over,humanP:humanP,winLine:winLine,score:score}),
+            engine:()=>globalThis.XO_ENGINE
+          };
+
+          })();
           </script>
           </body>
           </html>
-          EOF_HTML
+          EOF
+          cat > site/admin/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="vi">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+          <title>XO Bá Đạo – Bot đấu Bot (Admin)</title>
+          <style>
+          :root{--bg:#f4f1ea;--fg:#1d1d1f;--card:#fff;--line:#d8d2c4;--x:#d6336c;--o:#1c7ed6;--hl:#ffe066;--last:#b2f2bb;--dim:#6b6f76}
+          @media (prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#ececec;--card:#222428;--line:#3a3d44;--x:#ff6b9d;--o:#74c0fc;--hl:#7c6a00;--last:#2b5a36;--dim:#9aa0a8}}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{height:100%}
+          body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none}
+          header{padding:8px 12px 4px;text-align:center;flex:none;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
+          h1{margin:0;font-size:1.15rem}
+          #msg{min-height:1.5em;margin:4px 0 6px;font-weight:600}
+          #stat{font-size:.78rem;color:var(--dim);min-height:1.2em;margin-top:4px}
+          .bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center}
+          .seg{display:flex;gap:6px;justify-content:center;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+          button.ctl,a.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
+          button.ctl:active{transform:scale(.96)}
+          button.ctl:disabled{opacity:.35;cursor:default}
+          button.ctl.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+          .lbl{font-size:.82rem;font-weight:700}
+          .lbl.x{color:var(--x)}
+          .lbl.o{color:var(--o)}
+          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;background:var(--bg)}
+          #vp.drag{cursor:grabbing}
+          #cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.78rem;padding:0 8px}
+          </style>
+          </head>
+          <body>
+          <header>
+            <h1>🤖 XO Bá Đạo · Bot đấu Bot 🤖</h1>
+            <div id="msg">Chọn sức mạnh 2 bot rồi bấm ▶ Bắt đầu</div>
+            <div class="seg" id="segX">
+              <span class="lbl x">Bot X (đi trước):</span>
+              <button class="ctl" data-t="250" data-cap="4" data-n="0.5" data-nv="1">🐣 Tập sự</button>
+              <button class="ctl" data-t="800" data-cap="12" data-n="0.12">😐 Thường</button>
+              <button class="ctl on" data-t="1600">😈 Bá đạo</button>
+            </div>
+            <div class="seg" id="segO">
+              <span class="lbl o">Bot O:</span>
+              <button class="ctl" data-t="250" data-cap="4" data-n="0.5" data-nv="1">🐣 Tập sự</button>
+              <button class="ctl" data-t="800" data-cap="12" data-n="0.12">😐 Thường</button>
+              <button class="ctl on" data-t="1600">😈 Bá đạo</button>
+            </div>
+            <div class="bar">
+              <button class="ctl" id="run">▶ Bắt đầu</button>
+              <button class="ctl" id="new">🔄 Ván mới</button>
+              <button class="ctl on" id="auto">↻ Tự động</button>
+              <button class="ctl" id="ctr">🎯 Về giữa</button>
+              <button class="ctl" id="zi">＋</button>
+              <button class="ctl" id="zo">－</button>
+              <a class="ctl" href="../">🎮 Đấu với bot</a>
+            </div>
+            <div class="seg" id="segV">
+              <span class="lbl">Tốc độ:</span>
+              <button class="ctl on" data-d="150">⚡ Nhanh</button>
+              <button class="ctl" data-d="450">🚶 Vừa</button>
+              <button class="ctl" data-d="1000">🐢 Chậm</button>
+            </div>
+            <div id="stat"></div>
+          </header>
+          <div id="vp"><canvas id="cv"></canvas><small>Trình diễn 2 bot tự đánh nhau · kéo bản đồ vô hạn thoải mái · cuộn chuột / chụm 2 ngón để thu phóng</small></div>
+          <script type="text/plain" id="ai-src">
+          /* ============================================================================
+             XO BÁ ĐẠO v2 — ENGINE "THẦN CỜ" (chạy trong Web Worker, 1 luồng duy nhất)
+             ----------------------------------------------------------------------------
+             • Bàn cờ VÔ HẠN: lưới trượt tự nở, bao mọi quân + biên an toàn 6 ô
+             • Tìm kiếm: Negamax + cắt tỉa alpha-beta + PVS + bảng chuyển vị Zobrist 48-bit
+             • Chiến thuật: tập "win cell" (ô hoàn tất 4) duy trì tăng trưởng;
+               đối thủ có 1 ô thắng → buộc chặn; có ≥2 ô → thua chắc
+             • VCF: giải chuỗi "bốn liên hoàn" sâu tới 26 nước — moi các chuỗi thắng cưỡng bức
+             • Đánh giá: bảng pattern theo từng đường, cập nhật tăng trưởng khi đặt/gỡ quân
+             • Sắp xếp nước: heuristic tấn công/phòng ngự (cache bẩn) + history + killer
+             • X đi trước theo luật; engine đứng bên nào cũng chơi được (đối xứng hoàn toàn)
+             ========================================================================== */
+          'use strict';
+          (function(){
+
+          /* ------------------------------ hằng số ------------------------------ */
+          const GRID_MIN=32;          // kích thước lưới nhỏ nhất
+          const GRID_MAX=192;         // kích thước lưới lớn nhất (phòng người chơi "du mục")
+          const MARGIN=6;             // quân luôn cách mép lưới tối thiểu 6 ô
+          const MAXDEPTH=32;          // độ sâu tìm kiếm tối đa
+          const WINV=1000000;         // điểm "thắng"
+          const MATE_T=WINV-20000;    // ngưỡng điểm số mờ (thua/thắng chắc)
+          const INF=1e9;
+          const DIRS=[[0,1],[1,0],[1,1],[1,-1]];
+          const HMOD=281474976710656;              // 2^48 — modulus băm Zobrist
+          const SM=8388608,SB=4194304;             // gói (depth,flag,score,move) vào 1 double
+          /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
+             1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
+          const WVAL=[0,40,1500,10000,1000000];
+
+          /* ------------------------------ trạng thái ------------------------------ */
+          let N=0;                   // cạnh lưới hiện tại (N x N ô)
+          let gx0=0,gy0=0;           // gốc lưới: ô lưới (0,0) ứng tọa độ thế giới (gy0, gx0)
+          let Wn=0;                  // số cửa sổ 4 ô hiện có
+          let board=null;            // Int8Array: 0 trống, 1 = X, 2 = O
+          let wcX=null,wcO=null;     // Int16Array: số cửa sổ mà X/O thắng nếu đặt tại ô
+          let winSetX=null;          // Set các ô X thắng nếu đặt ("win cell" của X)
+          let winSetO=null;          // Set các ô O thắng nếu đặt ("win cell" của O)
+          let nbcnt=null;            // Int16Array: số quân trong bán kính 2 quanh ô
+          let candSet=null;          // Set ô trống có quân gần (ứng viên)
+          let dirty=null;            // Uint8Array: cờ cache heuristic cần tính lại
+          let winFlat=null;          // Int32Array: 4 ô của từng cửa sổ
+          let cwOff=null,cwList=null;// ô → danh sách cửa sổ đi qua nó
+          let zt=null,hash=0;        // bảng Zobrist + mã băm hiện tại
+          let scoreX=0,scoreO=0;     // tổng điểm pattern hai bên
+          let hA1=null,hA2=null;     // cache heuristic tấn công nếu X/O đặt tại ô
+          let TT=new Map();          // bảng chuyển vị
+          let killers=null,histT=null;
+          let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
+          let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
+          let nodes=0,vcfNodes=0,deadline=0,searchT0=0,aborted=false,jobCur=0;
+
+          const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
+          const now=(typeof performance!=='undefined'&&performance.now)
+            ?()=>performance.now():()=>Date.now();
+
+          /* ------------------- bộ đệm dùng lại (tránh cấp phát) ------------------- */
+          const LB=new Int8Array(13);   // giá trị 13 ô trên 1 đường (-6..+6)
+          const WVX=new Int32Array(10); // giá trị cửa sổ bắt đầu tại os ∈ [-6..3] (cho X)
+          const WVO=new Int32Array(10); // ... (cho O)
+          const HB=new Int8Array(7);    // giá trị 7 ô quanh 1 ô ứng viên (-3..+3)
+          let _sx=0,_so=0;              // accumulator cộng dồn pattern
+          const MBUF=[];                // buffer nước đi theo tầng
+          function moveBuf(p){
+            let b=MBUF[p];
+            if(!b){b={k:new Float64Array(28),v:new Int32Array(28)};MBUF[p]=b;}
+            return b;
+          }
+
+          /* --------------------- gói/mở gói bảng chuyển vị --------------------- */
+          /* pack: ((d*4+f)*65536+m)*SM + (s+SB) — nằm gọn trong double chính xác 2^53 */
+          function ttPack(d,f,s,m){return ((d*4+f)*65536+m)*SM+(s+SB);}
+          let _td=0,_tf=0,_ts=0,_tm=0;
+          function ttUnpack(v){
+            const s0=v%SM;_ts=s0-SB;
+            const t1=(v-s0)/SM;_tm=t1%65536;
+            const t2=(t1-_tm)/65536;_tf=t2%4;_td=(t2-_tf)/4;
+          }
+
+          /* ============================================================================
+             PATTERN ĐƯỜNG — tổng điểm của mọi quân trên 1 đường đi qua ô idx
+             Gọi 4 lần (mỗi hướng 1 lần) TRƯỚC khi đặt và SAU khi đặt rồi lấy hiệu.
+             Chỉ các quân trong ±3 dọc đường mới đổi giá trị → chỉ quét đoạn [-6..+6].
+             ========================================================================== */
+          function lineSumD(idx,dr,dc){
+            const r=(idx/N)|0,c=idx%N;
+            for(let k=-6;k<=6;k++){
+              const rr=r+dr*k,cc=c+dc*k;
+              LB[k+6]=(rr<0||rr>=N||cc<0||cc>=N)?0:board[rr*N+cc];
+            }
+            /* cửa sổ bắt đầu tại os (os ∈ [-6..3]) gồm ô os..os+3 — trượt dần */
+            let x=0,o=0;
+            for(let k=0;k<4;k++){const v=LB[k];if(v===1)x++;else if(v===2)o++;}
+            for(let os=-6;os<=3;os++){
+              if(os>-6){                       // bỏ ô os-1, thêm ô os+3
+                const out=LB[os+5],inn=LB[os+9];
+                if(out===1)x--;else if(out===2)o--;
+                if(inn===1)x++;else if(inn===2)o++;
+              }
+              WVX[os+6]=(o===0)?WVAL[x]:0;     // cửa sổ vô giá trị nếu có quân địch
+              WVO[os+6]=(x===0)?WVAL[o]:0;
+            }
+            /* mỗi quân trong ±3: pattern của nó trên hướng này = max cửa sổ chứa nó */
+            for(let q=-3;q<=3;q++){
+              const v=LB[q+6];if(v===0)continue;
+              let best=0;
+              for(let os=q-3;os<=q;os++){
+                const w=(v===1)?WVX[os+6]:WVO[os+6];
+                if(w>best)best=w;
+              }
+              if(v===1)_sx+=best;else _so+=best;
+            }
+          }
+
+          /* ============================================================================
+             HEURISTIC TẤN CÔNG — điểm nếu p đặt tại idx (4 hướng, max cửa sổ/hướng)
+             Trả về: 2000000 nếu đặt là THẮNG luôn · 10000 nếu tạo "bốn hờ" · ...
+             Dùng cho sắp xếp nước đi (tấn công) và phòng ngự (gọi cho đối thủ).
+             ========================================================================== */
+          function hAtkCalc(idx,p){
+            let sum=0;
+            const r=(idx/N)|0,c=idx%N;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              for(let k=-3;k<=3;k++){
+                const rr=r+dr*k,cc=c+dc*k;
+                HB[k+3]=(rr<0||rr>=N||cc<0||cc>=N)?0:board[rr*N+cc];
+              }
+              let m=0,op=0;
+              for(let k=0;k<4;k++){const v=HB[k];if(v===p)m++;else if(v)op++;}
+              let best=0;
+              for(let os=-3;os<=0;os++){
+                if(os>-3){                      // trượt: bỏ HB[os+2], thêm HB[os+6]
+                  const out=HB[os+2],inn=HB[os+6];
+                  if(out===p)m--;else if(out)op--;
+                  if(inn===p)m++;else if(inn)op++;
+                }
+                if(op===0){                      // cửa sổ sạch quân địch
+                  const mine=m+1;               // tính cả quân giả định đặt tại idx
+                  const v=(mine>=4)?2000000:WVAL[mine];
+                  if(v>best)best=v;
+                }
+              }
+              sum+=best;
+            }
+            return sum;
+          }
+          function hAtkVal(j,me){
+            if(dirty[j]){hA1[j]=hAtkCalc(j,1);hA2[j]=hAtkCalc(j,2);dirty[j]=0;}
+            return me===1?hA1[j]:hA2[j];
+          }
+
+          /* --------------------------- đánh dấu cache bẩn --------------------------- */
+          function markDirty(idx){
+            const r=(idx/N)|0,c=idx%N;
+            dirty[idx]=1;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              for(let k=-3;k<=3;k++){
+                if(!k)continue;
+                const rr=r+dr*k,cc=c+dc*k;
+                if(rr<0||rr>=N||cc<0||cc>=N)continue;
+                dirty[rr*N+cc]=1;
+              }
+            }
+          }
+
+          /* ============================================================================
+             ĐẶT QUÂN — trái tim của engine. Duy trì đồng thời:
+             1) bàn cờ + hash Zobrist      2) tập win cell hai bên (qua 16 cửa sổ chứa ô)
+             3) số láng giềng + tập ứng viên  4) cờ dirty heuristic  5) điểm pattern 2 bên
+             Trả về TRUE nếu nước này tạo 4 quân liền (thắng luôn).
+             ========================================================================== */
+          function place(idx,p){
+            stoneCount++;
+            /* pattern trước khi đặt (4 hướng) */
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            const bsx=_sx,bso=_so;
+
+            board[idx]=p;
+            hash=(hash+zt[idx*2+p-1])%HMOD;
+            let made=false;
+
+            /* cập nhật win cell qua 16 cửa sổ chứa idx (x/o đã tính cả quân vừa đặt) */
+            for(let wi=cwOff[idx],we=cwOff[idx+1];wi<we;wi++){
+              const b4=cwList[wi]*4;
+              let x=0,o=0,e=-1;
+              for(let k=0;k<4;k++){
+                const cell=winFlat[b4+k],v=board[cell];
+                if(v===1)x++;else if(v===2)o++;else e=cell;
+              }
+              if(p===1){
+                if(o===0&&x===4)made=true;                                          // 4 X liền!
+                if(o===0&&x===3){wcX[e]++;if(wcX[e]===1)winSetX.add(e);}            // tạo win cell mới
+                else if(o===0&&x===4){wcX[idx]--;if(!wcX[idx])winSetX.delete(idx);} // ô này hết là win cell
+                else if(o===3&&x===1){wcO[idx]--;if(!wcO[idx])winSetO.delete(idx);} // chặn win cell của O
+              }else{
+                if(x===0&&o===4)made=true;
+                if(x===0&&o===3){wcO[e]++;if(wcO[e]===1)winSetO.add(e);}
+                else if(x===0&&o===4){wcO[idx]--;if(!wcO[idx])winSetO.delete(idx);}
+                else if(x===3&&o===1){wcX[idx]--;if(!wcX[idx])winSetX.delete(idx);}
+              }
+            }
+
+            /* láng giềng bán kính 2 → tập ứng viên */
+            const r=(idx/N)|0,c=idx%N;
+            for(let dr=-2;dr<=2;dr++){
+              const rr=r+dr;if(rr<0||rr>=N)continue;
+              for(let dc=-2;dc<=2;dc++){
+                if(!dr&&!dc)continue;
+                const cc=c+dc;if(cc<0||cc>=N)continue;
+                const j=rr*N+cc;
+                nbcnt[j]++;
+                if(board[j]===0)candSet.add(j);
+              }
+            }
+            candSet.delete(idx);
+            markDirty(idx);
+
+            /* pattern sau khi đặt */
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            scoreX+=_sx-bsx;scoreO+=_so-bso;
+            return made;
+          }
+
+          /* ---------------------- GỠ QUÂN — đối xứng hoàn toàn ---------------------- */
+          function unplace(idx,p){
+            stoneCount--;
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            const asx=_sx,aso=_so;
+
+            board[idx]=0;
+            hash=(hash+HMOD-zt[idx*2+p-1])%HMOD;
+
+            for(let wi=cwOff[idx],we=cwOff[idx+1];wi<we;wi++){
+              const b4=cwList[wi]*4;
+              let x=0,o=0,e1=-1,e2=-1;
+              for(let k=0;k<4;k++){
+                const cell=winFlat[b4+k],v=board[cell];
+                if(v===1)x++;else if(v===2)o++;
+                else if(e1<0)e1=cell;else e2=cell;      // x/o giờ CHƯA tính idx
+              }
+              if(p===1){
+                if(o===3&&x===0){wcO[idx]++;if(wcO[idx]===1)winSetO.add(idx);}      // hồi win cell O tại idx
+                else if(x===3&&o===0){wcX[idx]++;if(wcX[idx]===1)winSetX.add(idx);} // hồi win cell X tại idx
+                else if(x===2&&o===0){const e=(e1===idx)?e2:e1;wcX[e]--;if(!wcX[e])winSetX.delete(e);}
+              }else{
+                if(x===3&&o===0){wcX[idx]++;if(wcX[idx]===1)winSetX.add(idx);}
+                else if(o===3&&x===0){wcO[idx]++;if(wcO[idx]===1)winSetO.add(idx);}
+                else if(o===2&&x===0){const e=(e1===idx)?e2:e1;wcO[e]--;if(!wcO[e])winSetO.delete(e);}
+              }
+            }
+
+            const r=(idx/N)|0,c=idx%N;
+            for(let dr=-2;dr<=2;dr++){
+              const rr=r+dr;if(rr<0||rr>=N)continue;
+              for(let dc=-2;dc<=2;dc++){
+                if(!dr&&!dc)continue;
+                const cc=c+dc;if(cc<0||cc>=N)continue;
+                const j=rr*N+cc;
+                nbcnt[j]--;
+                if(board[j]===0&&nbcnt[j]===0)candSet.delete(j);
+              }
+            }
+            if(nbcnt[idx]>0)candSet.add(idx);
+            markDirty(idx);
+
+            _sx=0;_so=0;
+            for(let d=0;d<4;d++)lineSumD(idx,DIRS[d][0],DIRS[d][1]);
+            scoreX+=_sx-asx;scoreO+=_so-aso;
+          }
+
+          /* ============================================================================
+             XÂY / NỞ LƯỚI — lưới vô hạn "trượt" theo cụm quân
+             ========================================================================== */
+          function rebuild(n,ox,oy,mv){
+            N=n;gx0=ox;gy0=oy;
+            board=new Int8Array(N*N);
+            wcX=new Int16Array(N*N);wcO=new Int16Array(N*N);
+            nbcnt=new Int16Array(N*N);
+            dirty=new Uint8Array(N*N);dirty.fill(1);
+            winSetX=new Set();winSetO=new Set();candSet=new Set();
+            scoreX=0;scoreO=0;hash=0;applied=[];stoneCount=0;Wn=0;
+            zt=new Float64Array(N*N*2);
+            for(let i=0;i<zt.length;i++)zt[i]=Math.floor(Math.random()*HMOD);
+            /* sinh mọi cửa sổ 4 ô nằm gọn trong lưới */
+            const ws=[];
+            for(let r=0;r<N;r++)for(let c=0;c<N;c++)for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];
+              const er=r+3*dr,ec=c+3*dc;
+              if(er<0||er>=N||ec<0||ec>=N)continue;
+              ws.push(r*N+c,(r+dr)*N+(c+dc),(r+2*dr)*N+(c+2*dc),er*N+ec);
+            }
+            Wn=ws.length/4;
+            winFlat=new Int32Array(ws);
+            cwOff=new Uint32Array(N*N+1);
+            for(let w=0;w<Wn;w++)for(let k=0;k<4;k++)cwOff[winFlat[w*4+k]+1]++;
+            for(let i=0;i<N*N;i++)cwOff[i+1]+=cwOff[i];
+            cwList=new Int32Array(cwOff[N*N]);
+            const cur=cwOff.slice(0,N*N);
+            for(let w=0;w<Wn;w++)for(let k=0;k<4;k++){const cell=winFlat[w*4+k];cwList[cur[cell]++]=w;}
+            hA1=new Int32Array(N*N);hA2=new Int32Array(N*N);
+            TT=new Map();
+            killers=new Int32Array((MAXDEPTH+4)*2);killers.fill(-1);
+            histT=new Int32Array(N*N*2);
+            MBUF.length=0;
+            for(let i=0;i<mv.length;i++)applyMove(mv[i][0],mv[i][1],mv[i][2]);
+          }
+
+          /* nở lưới sao cho mọi quân cách mép ≥ MARGIN (bbox cả cụm + căn giữa) */
+          let rebuilding=false;          // cờ chống đệ quy khi nở lưới
+          function rebuildAll(mv){
+            rebuilding=true;
+            let list=mv;
+            let minR=0,maxR=0,minC=0,maxC=0;
+            const box=()=>{
+              minR=maxR=list[0][0];minC=maxC=list[0][1];
+              for(const m of list){
+                if(m[0]<minR)minR=m[0];if(m[0]>maxR)maxR=m[0];
+                if(m[1]<minC)minC=m[1];if(m[1]>maxC)maxC=m[1];
+              }
+            };
+            if(list.length>0){
+              box();
+              if(maxR-minR+1+2*MARGIN>GRID_MAX||maxC-minC+1+2*MARGIN>GRID_MAX){
+                /* người chơi rải quân khắp thiên hạ → chỉ bám 60 nước cuối */
+                list=mv.slice(-60);box();
+              }
+              /* vẫn quá rộng → bỏ dần quân cũ cho tới khi lưới chứa nổi (đủ an toàn) */
+              while(list.length>1&&
+                    (maxR-minR+1+2*MARGIN>GRID_MAX||maxC-minC+1+2*MARGIN>GRID_MAX)){
+                list=list.slice(1);box();
+              }
+            }
+            const spanR=maxR-minR+1,spanC=maxC-minC+1;
+            const n=Math.max(GRID_MIN,Math.min(GRID_MAX,Math.max(spanR,spanC)+2*MARGIN));
+            /* căn giữa: mỗi phía (trái & phải) luôn có ≥ MARGIN ô trống */
+            const ox=minC-((n-spanC)>>1);
+            const oy=minR-((n-spanR)>>1);
+            rebuild(n,ox,oy,list);
+            rebuilding=false;
+          }
+
+          /* áp 1 nước thật (từ UI); nếu rơi gần mép → nở lưới rồi áp lại toàn bộ */
+          function applyMove(r,c,p){
+            const rr=r-gy0,cc=c-gx0;
+            if(!rebuilding&&(rr<MARGIN||rr>=N-MARGIN||cc<MARGIN||cc>=N-MARGIN)){
+              rebuildAll(applied.concat([[r,c,p]]));
+              return;
+            }
+            place(rr*N+cc,p);
+            applied.push([r,c,p]);
+          }
+
+          /* đồng bộ engine với lịch sử gửi từ UI (khớp tiền tố → áp phần đuôi) */
+          function sync(mv){
+            /* bảo đảm nhất quán: bàn cờ phải khớp đúng lịch sử đã áp
+               (chống trạng thái bẩn — ví dụ sau selfTest) */
+            if(stoneCount!==applied.length){rebuildAll(mv);return;}
+            let same=applied.length<=mv.length;
+            if(same){
+              for(let i=0;i<applied.length;i++){
+                const a=applied[i],b=mv[i];
+                if(a[0]!==b[0]||a[1]!==b[1]||a[2]!==b[2]){same=false;break;}
+              }
+            }
+            if(!same){rebuildAll(mv);return;}
+            while(applied.length<mv.length){
+              const m=mv[applied.length];
+              applyMove(m[0],m[1],m[2]);
+            }
+          }
+          function centerIdx(){return (N>>1)*N+(N>>1);}
+          function evalSide(me){return me===1?scoreX-scoreO:scoreO-scoreX;}
+
+          /* ============================================================================
+             SINH NƯỚC ĐI — ứng viên bán kính 2 quanh quân, sắp theo:
+             tấn công + 0.85 phòng ngự + history + killer, chèn vào buffer cố định
+             ========================================================================== */
+          function widthFor(depth,ply){
+            if(ply<=1)return 22;
+            if(depth>=10)return 10;
+            if(depth>=6)return 12;
+            if(depth>=3)return 14;
+            return 16;
+          }
+          function genMoves(me,cap,ply){
+            const buf=moveBuf(ply),K=buf.k,V=buf.v;
+            let cnt=0;
+            const kA=ply*2,kB=ply*2+1;
+            for(const j of candSet){
+              if(board[j]!==0)continue;
+              if(dirty[j]){hA1[j]=hAtkCalc(j,1);hA2[j]=hAtkCalc(j,2);dirty[j]=0;}
+              const atk=me===1?hA1[j]:hA2[j];
+              const dfn=me===1?hA2[j]:hA1[j];
+              let h=atk+((dfn*17)/20|0);              // tấn công + 85% phòng ngự
+              const hs=histT[j*2+me];
+              if(hs>0)h+=(hs>8000?8000:hs);
+              if(killers[kA]===j||killers[kB]===j)h+=9000;
+              const key=h*65536+j;
+              if(cnt===cap){if(key<=K[cnt-1])continue;cnt--;}
+              let i=cnt++;
+              while(i>0&&K[i-1]<key){K[i]=K[i-1];V[i]=V[i-1];i--;}
+              K[i]=key;V[i]=j;
+            }
+            return cnt;
+          }
+
+          /* ============================================================================
+             NEGAMAX + ALPHA-BETA + PVS + BẢNG CHUYỂN VỊ
+             Logic cưỡng chế ở cửa node (thay cho quiescence thông thường):
+             - mình có win cell        → THẮNG (WINV - ply)
+             - địch có ≥2 win cell     → THUA (không chặn nổi 2 cửa cùng lúc)
+             - địch có 1 win cell      → chỉ còn đúng 1 nước (chặn), kéo dài đường tìm
+             ========================================================================== */
+          function negamax(depth,alpha,beta,me,ply){
+            if(aborted)return 0;
+            nodes++;
+            if((nodes&1023)===0&&now()>deadline){aborted=true;return 0;}
+            if(winSetX.size&&me===1)return WINV-ply;
+            if(winSetO.size&&me===2)return WINV-ply;
+            const osz=(me===1)?winSetO.size:winSetX.size;
+            if(osz>1)return -(WINV-ply-1);
+            let forced=-1;
+            if(osz===1)forced=((me===1)?winSetO:winSetX).values().next().value;
+            if(ply>MAXDEPTH+2)return evalSide(me);
+
+            /* bảng chuyển vị */
+            let ttMove=-1;
+            const tte=TT.get(hash);
+            if(tte!==undefined){
+              ttUnpack(tte);ttMove=_tm;
+              if(_td>=depth){
+                let s=_ts;
+                if(s>MATE_T)s-=ply;else if(s<-MATE_T)s+=ply;
+                if(_tf===0)return s;
+                if(_tf===1&&s>=beta)return s;
+                if(_tf===2&&s<=alpha)return s;
+              }
+            }
+
+            if(depth<=0){
+              if(forced<0)return evalSide(me);
+              depth=1;                         // đường cưỡng chế: cứ đi tiếp cho chắc
+            }
+            if(depth>MAXDEPTH)depth=MAXDEPTH;
+
+            const V=moveBuf(ply).v;
+            let n;
+            if(forced>=0){V[0]=forced;n=1;}
+            else{
+              n=genMoves(me,widthFor(depth,ply),ply);
+              if(n===0)return evalSide(me);
+            }
+            if(ttMove>=0){                     // nước TT lên đầu danh sách
+              for(let i=n-1;i>0;i--){
+                if(V[i]===ttMove){
+                  for(let q=i;q>0;q--)V[q]=V[q-1];
+                  V[0]=ttMove;break;
+                }
+              }
+            }
+
+            let best=-INF,bm=-1,a=alpha;
+            for(let i=0;i<n;i++){
+              const j=V[i];
+              const made=place(j,me);
+              let v;
+              if(made)v=WINV-ply;             // đặt xong có 4 liền → thắng luôn
+              else v=-negamax(depth-1,-beta,-a,opp(me),ply+1);
+              unplace(j,me);
+              if(aborted)return 0;
+              if(v>best){best=v;bm=j;}
+              if(best>a)a=best;
+              if(a>=beta){                     // cắt tỉa → ghi nhớ killer + history
+                if(histT[j*2+me]<16000000)histT[j*2+me]+=depth*depth;
+                killers[ply*2+1]=killers[ply*2];killers[ply*2]=j;
+                break;
+              }
+            }
+            if(bm>=0){
+              let ss=best;
+              if(ss>MATE_T)ss+=ply;else if(ss<-MATE_T)ss-=ply;
+              TT.set(hash,ttPack(depth,best<=alpha?2:(best>=beta?1:0),ss,bm));
+            }
+            return best;
+          }
+          function opp(me){return 3-me;}
+
+          /* ------------------- tìm kiếm ở gốc (PVS, giữ nước tốt lên đầu) ------------------- */
+          function rootSearch(depth,me,prevBest){
+            const opp2=3-me;
+            let n=genMoves(me,24,0);
+            const V=moveBuf(0).v;
+            if(n===0)return{score:0,move:-1};
+            if(prevBest>=0){
+              for(let i=n-1;i>0;i--){
+                if(V[i]===prevBest){
+                  for(let q=i;q>0;q--)V[q]=V[q-1];
+                  V[0]=prevBest;break;
+                }
+              }
+            }
+            let a=-INF,best=-INF,bm=-1;
+            for(let i=0;i<n;i++){
+              const j=V[i];
+              const made=place(j,me);
+              let v;
+              if(made)v=WINV;
+              else if(i===0)v=-negamax(depth-1,-INF,-a,opp2,1);
+              else{
+                v=-negamax(depth-1,-a-1,-a,opp2,1);         // cửa sổ hẹp (PVS)
+                if(v>a&&!aborted)v=-negamax(depth-1,-INF,-a,opp2,1); // fail-high → tìm lại đủ
+              }
+              unplace(j,me);
+              if(aborted)break;
+              if(v>best){best=v;bm=j;if(v>a)a=v;}
+            }
+            return{score:best,move:bm};
+          }
+
+          /* ============================================================================
+             VCF — Victory by Continuous Fours: chuỗi nước MỖI nước đều tạo "bốn hờ",
+             đối thủ buộc phải chặn, đến khi tạo "bốn hờ KÉP" (2 win cell) là thắng chắc.
+             Chỉ đi theo chuỗi cưỡng chế nên rất rẻ nhưng thấy xa tới 26 nước.
+             ========================================================================== */
+          function vcf(me,depth){
+            if(depth<=0||vcfNodes>150000)return -1;
+            vcfNodes++;
+            if((vcfNodes&1023)===0&&now()>deadline){aborted=true;return -1;}
+            const opp2=3-me;
+            const list=[...candSet];          // snapshot: candSet đổi khi đặt/gỡ quân
+            for(let li=0;li<list.length;li++){
+              const j=list[li];
+              if(board[j]!==0)continue;
+              if(hAtkVal(j,me)<12000)continue;   // chỉ thử nước TẠO "bốn hờ"
+              place(j,me);
+              let ok=false;
+              const wme=(me===1)?winSetX.size:winSetO.size;
+              const wop=(me===1)?winSetO.size:winSetX.size;
+              if(wme>=2&&wop===0)ok=true;                        // bốn hờ kép → chắc thắng
+              else if(wme===1&&wop===0){
+                const eset=(me===1)?winSetX:winSetO;
+                const block=eset.values().next().value;          // địch buộc chặn tại này
+                const made2=place(block,opp2);
+                if(!made2){                                     // địch không thắng ngược
+                  const wop2=(opp2===1)?winSetX.size:winSetO.size;
+                  if(wop2===0){                                 // nước chặn không tạo bốn ngược
+                    const wme2=(me===1)?winSetX.size:winSetO.size;
+                    if(wme2>0)ok=true;                          // còn sót win cell → thắng
+                    else{const r=vcf(me,depth-2);if(r>=0)ok=true;}
+                  }
+                }
+                unplace(block,opp2);
+              }
+              unplace(j,me);
+              if(ok)return j;
+            }
+            return -1;
+          }
+
+          /* ------------------ dò biến (principal variation) từ TT ------------------ */
+          function collectPV(j0,me){
+            const pv=[],undo=[];
+            let p=j0,side=me,guard=0;
+            while(p>=0&&guard++<10){
+              undo.push([p,side]);
+              pv.push([gy0+((p/N)|0),gx0+(p%N)]);
+              const made=place(p,side);
+              if(made)break;
+              const tte=TT.get(hash);
+              if(tte===undefined)break;
+              ttUnpack(tte);
+              if(_tm<0||board[_tm]!==0)break;
+              p=_tm;side=3-side;
+            }
+            for(let i=undo.length-1;i>=0;i--)unplace(undo[i][0],undo[i][1]);
+            return pv;
+          }
+
+          /* ============================================================================
+             THINK — đầu vào: lịch sử [[r,c,p],...] + bên cần đi + ngân sách thời gian
+             Đầu ra: nước tốt nhất + thống kê. Luôn trả nước HỢP LỆ (ô trống).
+             ========================================================================== */
+          function postInfo(d,score,bm,me){
+            if(!canPost)return;
+            self.postMessage({t:'info',id:jobCur,depth:d,score:score,nodes:nodes,
+              timeMs:Math.round(now()-searchT0),pv:collectPV(bm,me)});
+          }
+          function finish(j,me,extra){
+            const out={r:gy0+((j/N)|0),c:gx0+(j%N)};
+            for(const k in extra)out[k]=extra[k];
+            out.nodes=nodes;
+            out.timeMs=Math.round(now()-searchT0);
+            if(!out.pv)out.pv=collectPV(j,me);
+            return out;
+          }
+          function think(movesIn,me,timeMs,noVcf,capDepth,noise){
+            /* capDepth: trần độ sâu (bot trình diễn mức yếu ở trang /admin);
+               noise: xác suất đi nước kế tốt thay vì tốt nhất — mặc định 0 = luôn tối ưu */
+            const capD=(capDepth>0&&capDepth<MAXDEPTH)?Math.ceil(capDepth):MAXDEPTH;
+            const nse=noise>0?Math.min(.45,noise):0;
+            searchT0=now();
+            if(!movesIn||movesIn.length===0){        // bàn trống → mở trung tâm
+              return {r:0,c:0,nodes:0,timeMs:0,note:'first',score:0,depth:0,pv:[[0,0]]};
+            }
+            sync(movesIn);
+            if(TT.size>400000)TT.clear();
+            killers.fill(-1);
+            for(let i=0;i<histT.length;i++)histT[i]=(histT[i]*0.6)|0;
+            nodes=0;vcfNodes=0;aborted=false;
+            deadline=searchT0+timeMs;
+
+            /* 1. thắng ngay nếu có */
+            const mySet=me===1?winSetX:winSetO;
+            const opSet=me===1?winSetO:winSetX;
+            if(mySet.size){
+              const j=mySet.values().next().value;
+              return finish(j,me,{score:WINV-1,vcf:true,note:'win'});
+            }
+            /* 2. địch sắp thắng → buộc chặn / thua chắc */
+            if(opSet.size===1){
+              const j=opSet.values().next().value;
+              return finish(j,me,{forced:true,score:0,note:'block'});
+            }
+            if(opSet.size>1){
+              let bj=-1,bh=-1;
+              for(const j of opSet){
+                const h=hAtkVal(j,me);
+                if(h>bh){bh=h;bj=j;}
+              }
+              return finish(bj,me,{lost:true,score:-WINV,note:'lost'});
+            }
+            /* 3. thử VCF (chuỗi cưỡng chế) trước — trừ khi benchmark tắt VCF */
+            const v=noVcf?-1:vcf(me,26);
+            if(v>=0&&!aborted)return finish(v,me,{score:WINV-2,vcf:true,note:'vcf'});
+
+            /* 4. tìm kiếm chính: đào sâu dần (iterative deepening) */
+            let best=-INF,bm=-1,bd=0;
+            for(let d=2;d<=capD;d++){
+              const r=rootSearch(d,me,bm);
+              if(aborted||r.move<0)break;
+              best=r.score;bm=r.move;bd=d;
+              postInfo(d,best,bm,me);
+              if(best>MATE_T||best<-MATE_T)break;      // đã thấy trước thắng/thua
+              if(now()>deadline-80)break;              // không kịp vòng sâu hơn
+            }
+            /* 4.5 mức yếu (trang /admin): xác suất nse đi Ô NGẪU NHIÊN gần quân hiện có
+               ("tập sự đi cảm tính") — nước ăn ngay/chặn buộc phía trên vẫn giữ nguyên
+               nên không bao giờ thua một cách lố bịch, chỉ hổng xa về chiến lược */
+            if(nse>0&&bm>=0&&Math.random()<nse){
+              const alt=[];
+              for(const j of candSet)if(j!==bm&&board[j]===0)alt.push(j);
+              if(alt.length){
+                const j=alt[(Math.random()*alt.length)|0];
+                return finish(j,me,{score:0,depth:Math.min(bd||capD,capD),note:'weak'});
+              }
+            }
+            if(bm<0){
+              const n=genMoves(me,1,0);
+              bm=n>0?moveBuf(0).v[0]:centerIdx();
+              best=0;
+            }
+            return finish(bm,me,{score:best,depth:bd,note:'search'});
+          }
+
+          /* ============================================================================
+             TỰ KIỂM TRỮ — chạy ngẫu nhiên, sau mỗi nước: unplace rồi so sánh toàn bộ
+             trạng thái; định kỳ tính lại win cell + điểm pattern từ đầu để đối chiếu.
+             ========================================================================== */
+          function fullWinsets(){
+            const tx=new Int16Array(N*N),to=new Int16Array(N*N);
+            for(let w=0;w<Wn;w++){
+              const b=w*4;let x=0,o=0,e=-1;
+              for(let k=0;k<4;k++){
+                const v=board[winFlat[b+k]];
+                if(v===1)x++;else if(v===2)o++;else e=winFlat[b+k];
+              }
+              if(x===3&&o===0)tx[e]++;
+              if(o===3&&x===0)to[e]++;
+            }
+            for(let i=0;i<N*N;i++){
+              if(tx[i]!==wcX[i])return 'wcX@'+i+' '+tx[i]+'!='+wcX[i];
+              if(to[i]!==wcO[i])return 'wcO@'+i+' '+to[i]+'!='+wcO[i];
+            }
+            const sx=new Set(),so=new Set();
+            for(let i=0;i<N*N;i++){if(wcX[i]>0)sx.add(i);if(wcO[i]>0)so.add(i);}
+            if(sx.size!==winSetX.size)return 'setX.size';
+            if(so.size!==winSetO.size)return 'setO.size';
+            for(const v of sx)if(!winSetX.has(v))return 'setX@'+v;
+            for(const v of so)if(!winSetO.has(v))return 'setO@'+v;
+            return null;
+          }
+          function stonePatIdx(j){
+            const r=(j/N)|0,c=j%N,p=board[j];let s=0;
+            for(let d=0;d<4;d++){
+              const dr=DIRS[d][0],dc=DIRS[d][1];let best=0;
+              for(let os=-3;os<=0;os++){
+                let own=0,other=0;
+                for(let k=0;k<4;k++){
+                  const rr=r+(os+k)*dr,cc=c+(os+k)*dc;
+                  if(rr<0||rr>=N||cc<0||cc>=N)continue;
+                  const v=board[rr*N+cc];
+                  if(v===p)own++;else if(v)other++;
+                }
+                if(!other&&WVAL[own]>best)best=WVAL[own];
+              }
+              s+=best;
+            }
+            return s;
+          }
+          function fullScores(){
+            let sx=0,so=0;
+            for(let i=0;i<N*N;i++){
+              const v=board[i];
+              if(v===1)sx+=stonePatIdx(i);
+              else if(v===2)so+=stonePatIdx(i);
+            }
+            return (sx===scoreX&&so===scoreO)?null:('diem '+sx+'/'+scoreX+' '+so+'/'+scoreO);
+          }
+          function selfTest(games){
+            let seed=0x1234abcd;
+            const rnd=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
+            let checks=0;const fail={v:null};
+            const snap=()=>({h:hash,sx:scoreX,so:scoreO,
+              wcX:wcX.slice(),wcO:wcO.slice(),nb:nbcnt.slice(),cs:new Set(candSet),
+              bx:board.slice(),wx:new Set(winSetX),wo:new Set(winSetO)});
+            const eq=(a,b)=>{
+              if(a.h!==b.h)return 'hash';
+              if(a.sx!==b.sx)return 'scoreX';
+              if(a.so!==b.so)return 'scoreO';
+              for(let i=0;i<a.wcX.length;i++)if(a.wcX[i]!==b.wcX[i])return 'wcX@'+i;
+              for(let i=0;i<a.wcO.length;i++)if(a.wcO[i]!==b.wcO[i])return 'wcO@'+i;
+              for(let i=0;i<a.nb.length;i++)if(a.nb[i]!==b.nb[i])return 'nbcnt@'+i;
+              for(let i=0;i<a.bx.length;i++)if(a.bx[i]!==b.bx[i])return 'board@'+i;
+              if(a.cs.size!==b.cs.size)return 'cand.size';
+              for(const v of a.cs)if(!b.cs.has(v))return 'cand@'+v;
+              if(a.wx.size!==b.wx.size)return 'wsX.size';
+              if(a.wo.size!==b.wo.size)return 'wsO.size';
+              for(const v of a.wx)if(!b.wx.has(v))return 'wsX@'+v;
+              for(const v of a.wo)if(!b.wo.has(v))return 'wsO@'+v;
+              return null;
+            };
+            for(let g=0;g<games&&!fail.v;g++){
+              rebuildAll([]);
+              let side=1;
+              place(centerIdx(),side);          // quân mở đầu
+              side=3-side;
+              for(let mv=0;mv<90&&!fail.v;mv++){
+                if(!candSet.size)break;
+                const arr=[...candSet];
+                const j=arr[(rnd()*arr.length)|0];
+                const before=snap();
+                const made=place(j,side);
+                unplace(j,side);
+                const bad=eq(before,snap());      // unplace phải khôi phục 100%
+                checks++;
+                if(bad){fail.v='unplace khong phuc hoi: '+bad+' (game '+g+', nuoc '+mv+')';break;}
+                place(j,side);
+                if(made)break;                     // có 4 liền thì kết thúc ván test
+                if(mv%7===3){const b2=fullWinsets();if(b2){fail.v='winset: '+b2;break;}}
+                if(mv%9===5){const b3=fullScores();if(b3){fail.v='score: '+b3;break;}}
+                side=3-side;
+              }
+            }
+            rebuildAll([]);   // dọn bàn cờ sau khi test
+            return {ok:!fail.v,checks:checks,fail:fail.v};
+          }
+
+          /* ------------------------------ export / hook ------------------------------ */
+          const ENGINE={
+            think:think,selfTest:selfTest,ttPack:ttPack,ttUnpack:ttUnpack,
+            ttTest:function(d,f,s,m){const v=ttPack(d,f,s,m);ttUnpack(v);
+              return _td===d&&_tf===f&&_ts===s&&_tm===m;},
+            /* chỉ dùng để đo hiệu năng: chạy rootSearch thuần, không phím tắt think() */
+            bench:function(moves,me,depth,timeMs){
+              searchT0=now();nodes=0;aborted=false;deadline=now()+timeMs;
+              sync(moves);
+              killers.fill(-1);
+              const r=rootSearch(depth,me,-1);
+              return {nodes:nodes,score:r.score,move:r.move,timeMs:now()-searchT0};
+            },
+            dbg:function(){
+              return {N:N,gx0:gx0,gy0:gy0,Wn:Wn,applied:applied.slice(),
+                scoreX:scoreX,scoreO:scoreO,hash:hash,
+                winX:new Set(winSetX),winO:new Set(winSetO)};
+            }
+          };
+          if(typeof globalThis!=='undefined')globalThis.XO_ENGINE=ENGINE;
+          if(typeof module!=='undefined'&&module.exports)module.exports=ENGINE;
+
+          /* chạy trong Web Worker: nhận yêu cầu từ luồng chính */
+          if(canPost&&typeof self.addEventListener==='function'){
+            self.addEventListener('message',function(e){
+              const m=e.data||{};
+              if(m.t!=='think')return;
+              jobCur=m.id|0;
+              let out;
+              try{out=think(m.moves||[],(m.player===2?2:1),m.time||1600,!!m.noVcf,m.cap|0,+m.noise||0);}
+              catch(err){out={r:0,c:0,err:String(err&&err.message||err)};}
+              out.t='move';out.id=m.id;out.kind=m.kind||'bot';
+              self.postMessage(out);
+            });
+          }
+          })();
+          </script>
+          <script>
+          /* ============================================================================
+             XO BÁ ĐẠO v2 — TRANG /admin: BOT ĐẤU BOT (trình diễn)
+             • 2 bot thay phiên nghĩ, dùng chung 1 Web Worker duy nhất (vẫn tiết kiệm luồng)
+             • Chọn sức mạnh từng bot (ngân sách thời gian mỗi nước) — cho bot mạnh đấu bot yếu
+             • Chọn tốc độ trình diễn, tự động chơi ván mới, tổng kết thành tích X–O
+             ========================================================================== */
+          'use strict';
+          (function(){
+
+          /* ------------------------------ tiện ích ------------------------------ */
+          const $=id=>document.getElementById(id);
+          const DIRS4=[[0,1],[1,0],[1,1],[1,-1]];
+          const KOF=(r,c)=>(r+50000)*100001+(c+50000);   // khóa ô, bản đồ vô hạn (±50k ô)
+          const pick=a=>a[Math.random()*a.length|0];
+          const msgEl=$('msg'),statEl=$('stat');
+          function msg(s){msgEl.textContent=s;}
+
+          /* ------------------------------ bảng màu ------------------------------ */
+          let TH={};
+          function readTheme(){
+            const cs=getComputedStyle(document.documentElement);
+            const g=n=>cs.getPropertyValue(n).trim();
+            TH={bg:g('--bg'),fg:g('--fg'),card:g('--card'),line:g('--line'),
+                x:g('--x'),o:g('--o'),hl:g('--hl'),last:g('--last'),dim:g('--dim')};
+          }
+          function onTheme(){readTheme();requestDraw();}
+          readTheme();
+          const mq=matchMedia('(prefers-color-scheme: dark)');
+          if(mq.addEventListener)mq.addEventListener('change',onTheme);
+          else if(mq.addListener)mq.addListener(onTheme);
+
+          /* ------------------------------ trạng thái ------------------------------ */
+          let stonesArr=[];          // lịch sử nước đi {r,c,p}
+          let stonesMap=new Map();   // tra ô nhanh
+          let turn=1;                // X đi trước theo luật
+          let running=false,over=false,thinking=false;
+          let winLine=null;
+          let jobId=0,timer=0,restartTimer=0;
+          let budgets={1:{t:1600},2:{t:1600}};   // cấu hình mỗi bên: t=ms/nước, cap=trần sâu, n=nhiễu (mức yếu), nv=bỏ VCF
+          let delayMs=150;                   // khoảng nghỉ giữa các nước
+          let autoNext=true;
+          let tally={x:0,o:0,games:0};       // thành tích phiên
+          let info={1:null,2:null};          // thống kê nước vừa rồi của mỗi bot
+
+          const histDump=()=>stonesArr.map(s=>[s.r,s.c,s.p]);
+
+          /* ------------------------------ Web Worker ------------------------------ */
+          let worker=null;
+          const aiSrc=$('ai-src').textContent;
+          try{
+            const url=URL.createObjectURL(new Blob([aiSrc],{type:'text/javascript'}));
+            worker=new Worker(url);
+            worker.onmessage=e=>onEngineMsg(e.data);
+            worker.onerror=()=>msg('Worker trục trặc, chuyển sang dự phòng…');
+          }catch(e){
+            /* trình duyệt cổ — chạy engine ngay trên luồng chính */
+            try{(new Function(aiSrc))();}catch(e2){}
+          }
+          function ask(){
+            jobId++;
+            thinking=true;
+            const cfg=budgets[turn];
+            const payload={t:'think',id:jobId,moves:histDump(),player:turn,time:cfg.t,kind:'bot',
+              cap:cfg.cap||0,noise:cfg.n||0,noVcf:!!cfg.nv};
+            if(worker){
+              worker.postMessage(payload);
+            }else if(globalThis.XO_ENGINE){
+              setTimeout(()=>{
+                let r;
+                try{r=globalThis.XO_ENGINE.think(payload.moves,turn,cfg.t,!!cfg.nv,cfg.cap||0,cfg.n||0);}
+                catch(e){r={r:0,c:0,err:String(e)};}
+                r.t='move';r.id=jobId;r.kind='bot';
+                onEngineMsg(r);
+              },30);
+            }else{
+              msg('Trình duyệt không hỗ trợ Worker 😢');
+            }
+          }
+          function onEngineMsg(m){
+            if(!m||m.id!==jobId)return;                     // kết quả cũ — bỏ qua
+            if(m.t==='info'){
+              if(thinking)statLive(m);
+              return;
+            }
+            if(m.t!=='move')return;
+            thinking=false;
+            if(m.err){stopAll('Bot trục trặc 😵 — bấm ▶ Bắt đầu thử lại');return;}
+            if(stonesMap.get(KOF(m.r,m.c))!==undefined){stopAll('Bot trả nước lạ 🤔');return;}
+            info[turn]=m;
+            applyMove(m.r,m.c);
+          }
+
+          /* ------------------------------ vòng đấu ------------------------------ */
+          function winAt(r,c,p){
+            for(let d=0;d<4;d++){
+              const dr=DIRS4[d][0],dc=DIRS4[d][1];
+              const cells=[[r,c]];
+              for(const s of[1,-1]){
+                let rr=r+dr*s,cc=c+dc*s;
+                while(stonesMap.get(KOF(rr,cc))===p){cells.push([rr,cc]);rr+=dr*s;cc+=dc*s;}
+              }
+              if(cells.length>=4)return cells;
+            }
+            return null;
+          }
+          function applyMove(r,c){
+            const p=turn;
+            stonesArr.push({r:r,c:c,p:p});
+            stonesMap.set(KOF(r,c),p);
+            ensureVisible(r,c);
+            requestDraw();
+            const win=winAt(r,c,p);
+            if(win){endGame(p,win);return;}
+            if(stonesArr.length>=300){stopAll('Hòa kỹ thuật 😅 300 nước chưa xong ai');return;}
+            turn=3-turn;
+            msg('🤖 Bot '+(turn===1?'X':'O')+' đang nghĩ… '+(stonesArr.length+1)+' nước');
+            scheduleNext();
+          }
+          function scheduleNext(){
+            clearTimeout(timer);
+            timer=setTimeout(()=>{if(running&&!over)step();},delayMs);
+          }
+          function step(){
+            if(!running||over)return;
+            if(stonesArr.length===0){
+              /* bot X mở quân ngẫu nhiên quanh tâm cho mỗi ván một kiểu */
+              const r=(Math.random()*5|0)-2,c=(Math.random()*5|0)-2;
+              applyMove(r,c);
+              return;
+            }
+            ask();
+          }
+          function endGame(winner,line){
+            over=true;winLine=line;thinking=false;
+            tally.games++;
+            if(winner===1)tally.x++;else tally.o++;
+            msg(winner===1?pick(TAUNT.winX):pick(TAUNT.winO));
+            updStat();
+            requestDraw();
+            if(autoNext&&running){
+              msg(msg.textContent+' — chờ chút, ván mới nhé…');
+              restartTimer=setTimeout(()=>{if(running)newGame();},2600);
+            }else{
+              setRunning(false);
+            }
+          }
+          function newGame(){
+            jobId++;
+            clearTimeout(timer);clearTimeout(restartTimer);
+            stonesArr=[];stonesMap=new Map();
+            turn=1;over=false;winLine=null;thinking=false;
+            info[1]=null;info[2]=null;
+            camHome(false);
+            updStat();
+            if(running){msg('Ván mới! Bot X (hồng) đi trước 🎬');scheduleNext();}
+            else msg('Bấm ▶ Bắt đầu để 2 bot đấu nhau');
+            requestDraw();
+          }
+          function setRunning(v){
+            running=v;
+            $('run').textContent=v?'⏸ Tạm dừng':'▶ Bắt đầu';
+            if(!v){
+              jobId++;
+              clearTimeout(timer);clearTimeout(restartTimer);
+              thinking=false;
+            }else if(!over){
+              scheduleNext();
+            }
+          }
+          function stopAll(text){
+            setRunning(false);
+            msg(text);
+          }
+
+          /* ------------------------------ thống kê ------------------------------ */
+          function fmtN(n){return n>=1000000?(n/1000000).toFixed(1)+'M':n>=1000?Math.round(n/1000)+'k':''+n;}
+          function infoStr(m){
+            if(!m)return '—';
+            let s='sâu '+(m.depth||'?')+' · '+fmtN(m.nodes||0)+' nút · '+(((m.timeMs||0)/1000).toFixed(1))+'s';
+            return s;
+          }
+          function scoreStr(m){
+            if(!m)return '';
+            let s=' · '+(m.score>=0?'+':'−')+fmtN(Math.abs(m.score||0));
+            if(m.vcf)s+=' ⚡';
+            if(m.lost)s+=' 💀';
+            return s;
+          }
+          function updStat(){
+            statEl.textContent=
+              'X: '+infoStr(info[1])+scoreStr(info[1])+
+              '  ⚔️  O: '+infoStr(info[2])+scoreStr(info[2])+
+              '  ·  Trận: X '+tally.x+'–'+tally.o+' O · '+tally.games+' ván';
+          }
+          function statLive(m){
+            statEl.textContent='🔄 Bot '+(turn===1?'X':'O')+' nghĩ: sâu '+(m.depth||0)+
+              ' · '+fmtN(m.nodes||0)+' nút · '+(((m.timeMs||0)/1000).toFixed(1))+
+              's…  ·  Trận: X '+tally.x+'–'+tally.o+' O';
+          }
+
+          /* ------------------------------ canvas + camera ------------------------------ */
+          const vp=$('vp'),cv=$('cv'),ctx=cv.getContext('2d');
+          let S=46;                 // px trên một ô
+          let tx=0,ty=0;            // pan: screen = world + (tx,ty)
+          let vw=0,vh=0,dpr=1;
+          let camAnim=null,zoomAnim=null;
+
+          function resize(){
+            vw=vp.clientWidth;vh=vp.clientHeight;
+            dpr=Math.min(2,window.devicePixelRatio||1);
+            cv.width=Math.max(1,Math.round(vw*dpr));
+            cv.height=Math.max(1,Math.round(vh*dpr));
+            requestDraw();
+          }
+          addEventListener('resize',resize);
+
+          function camCenter(r,c,animate){
+            const ntx=vw/2-(c+0.5)*S,nty=vh/2-(r+0.5)*S;
+            if(animate){camAnim={t0:performance.now(),dur:320,x0:tx,y0:ty,x1:ntx,y1:nty};requestDraw();}
+            else{tx=ntx;ty=nty;requestDraw();}
+          }
+          function camHome(animate){
+            const s=stonesArr.length?stonesArr[stonesArr.length-1]:{r:0,c:0};
+            camCenter(s.r,s.c,animate);
+          }
+          function zoomAt(mx,my,f){
+            const ns=Math.max(13,Math.min(120,S*f));
+            const k=ns/S;
+            tx=mx-(mx-tx)*k;ty=my-(my-ty)*k;S=ns;
+            requestDraw();
+          }
+          function zoomCenter(f){
+            const ns=Math.max(13,Math.min(120,S*f));
+            const mx=vw/2,my=vh/2,k=ns/S;
+            zoomAnim={t0:performance.now(),dur:240,s0:S,s1:ns,
+              x0:tx,y0:ty,x1:mx-(mx-tx)*k,y1:my-(my-ty)*k};
+            requestDraw();
+          }
+          function ensureVisible(r,c){
+            const sx=tx+(c+0.5)*S,sy=ty+(r+0.5)*S,m=70;
+            if(sx<m||sy<m||sx>vw-m||sy>vh-m)camCenter(r,c,true);
+          }
+
+          /* ------------------------------ vòng vẽ ------------------------------ */
+          let raf=0,needDraw=true;
+          function requestDraw(){needDraw=true;if(!raf)raf=requestAnimationFrame(frame);}
+          function frame(t){
+            raf=0;
+            if(camAnim){
+              let k=(t-camAnim.t0)/camAnim.dur;
+              if(k>=1){tx=camAnim.x1;ty=camAnim.y1;camAnim=null;}
+              else{k=k*k*(3-2*k);tx=camAnim.x0+(camAnim.x1-camAnim.x0)*k;ty=camAnim.y0+(camAnim.y1-camAnim.y0)*k;}
+              needDraw=true;
+            }
+            if(zoomAnim){
+              let k=(t-zoomAnim.t0)/zoomAnim.dur;
+              if(k>=1){S=zoomAnim.s1;tx=zoomAnim.x1;ty=zoomAnim.y1;zoomAnim=null;}
+              else{k=k*k*(3-2*k);S=zoomAnim.s0+(zoomAnim.s1-zoomAnim.s0)*k;
+                tx=zoomAnim.x0+(zoomAnim.x1-zoomAnim.x0)*k;ty=zoomAnim.y0+(zoomAnim.y1-zoomAnim.y0)*k;}
+              needDraw=true;
+            }
+            if(needDraw){needDraw=false;draw();}
+            if(camAnim||zoomAnim)raf=requestAnimationFrame(frame);
+          }
+          function draw(){
+            ctx.setTransform(dpr,0,0,dpr,0,0);
+            ctx.fillStyle=TH.bg;
+            ctx.fillRect(0,0,vw,vh);
+            const c0=Math.floor(-tx/S)-1,c1=Math.floor((vw-tx)/S)+1;
+            const r0=Math.floor(-ty/S)-1,r1=Math.floor((vh-ty)/S)+1;
+            drawGrid(r0,r1,c0,c1);
+            for(const s of stonesArr){
+              if(s.r<r0||s.r>r1||s.c<c0||s.c>c1)continue;
+              drawStone(s);
+            }
+          }
+          function drawGrid(r0,r1,c0,c1){
+            ctx.strokeStyle=TH.line;
+            if(S>=22){
+              ctx.globalAlpha=.55;ctx.lineWidth=1;
+              ctx.beginPath();
+              for(let c=c0;c<=c1;c++){
+                const x=Math.round(c*S+tx)+.5;
+                ctx.moveTo(x,0);ctx.lineTo(x,vh);
+              }
+              for(let r=r0;r<=r1;r++){
+                const y=Math.round(r*S+ty)+.5;
+                ctx.moveTo(0,y);ctx.lineTo(vw,y);
+              }
+              ctx.stroke();
+              ctx.globalAlpha=.85;ctx.beginPath();
+              const x0=Math.round(0*S+tx)+.5,y0=Math.round(0*S+ty)+.5;
+              if(x0>=0&&x0<=vw){ctx.moveTo(x0,0);ctx.lineTo(x0,vh);}
+              if(y0>=0&&y0<=vh){ctx.moveTo(0,y0);ctx.lineTo(vw,y0);}
+              ctx.stroke();
+              ctx.globalAlpha=1;
+            }else if(S>=13){
+              ctx.fillStyle=TH.line;ctx.globalAlpha=.6;
+              const step=S<18?2:1;
+              for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++){
+                if(r%step||c%step)continue;
+                ctx.fillRect(Math.round(c*S+tx),Math.round(r*S+ty),2,2);
+              }
+              ctx.globalAlpha=1;
+            }
+          }
+          function rr(x,y,w,h,r){
+            r=Math.min(r,w/2,h/2);
+            ctx.beginPath();
+            ctx.moveTo(x+r,y);
+            ctx.arcTo(x+w,y,x+w,y+h,r);
+            ctx.arcTo(x+w,y+h,x,y+h,r);
+            ctx.arcTo(x,y+h,x,y,r);
+            ctx.arcTo(x,y,x+w,y,r);
+            ctx.closePath();
+          }
+          function drawStone(s){
+            const px=tx+s.c*S,py=ty+s.r*S;
+            const pad=Math.max(1,S*0.045),side=S-pad*2,rad=Math.max(2,S*0.2);
+            const inWin=!!winLine&&winLine.some(w=>w[0]===s.r&&w[1]===s.c);
+            const isLast=!winLine&&s===stonesArr[stonesArr.length-1];
+            ctx.save();
+            if(inWin){
+              ctx.shadowColor='rgba(255,200,0,.85)';
+              ctx.shadowBlur=S*0.45;
+              ctx.fillStyle=TH.hl;
+            }else{
+              ctx.shadowColor='rgba(0,0,0,.22)';
+              ctx.shadowBlur=S*0.12;
+              ctx.shadowOffsetY=S*0.05;
+              ctx.fillStyle=isLast?TH.last:TH.card;
+            }
+            rr(px+pad,py+pad,side,side,rad);
+            ctx.fill();
+            ctx.restore();
+            if(isLast&&S>=16){
+              ctx.strokeStyle=TH.dim;ctx.globalAlpha=.55;ctx.lineWidth=1;
+              rr(px+pad,py+pad,side,side,rad);ctx.stroke();
+              ctx.globalAlpha=1;
+            }
+            ctx.fillStyle=s.p===1?TH.x:TH.o;
+            ctx.textAlign='center';ctx.textBaseline='middle';
+            if(S>=20){
+              ctx.font='800 '+Math.round(S*0.52)+'px system-ui,"Segoe UI",sans-serif';
+              ctx.fillText(s.p===1?'X':'O',px+S/2,py+S/2+S*0.04);
+            }else{
+              ctx.beginPath();
+              ctx.arc(px+S/2,py+S/2,S*0.27,0,7);
+              ctx.fill();
+            }
+          }
+
+          /* ------------------------------ điều khiển cảm ứng ------------------------------ */
+          const ptrs=new Map();
+          let moved=0,vx=0,vy=0,lastT=0,pinchD=1,inertia=0;
+          vp.addEventListener('pointerdown',e=>{
+            vp.setPointerCapture(e.pointerId);
+            ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now();}
+            else if(ptrs.size===2){
+              const p=[...ptrs.values()];
+              pinchD=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y)||1;
+              moved=99;
+            }
+            cancelAnimationFrame(inertia);
+            camAnim=null;zoomAnim=null;
+          });
+          vp.addEventListener('pointermove',e=>{
+            const p=ptrs.get(e.pointerId);
+            if(!p)return;                        // chỉ pan/zoom, không đánh quân ở đây
+            if(ptrs.size===1){
+              const dx=e.clientX-p.x,dy=e.clientY-p.y;
+              p.x=e.clientX;p.y=e.clientY;
+              moved+=Math.abs(dx)+Math.abs(dy);
+              if(moved>8){
+                tx+=dx;ty+=dy;
+                vp.classList.add('drag');
+                const t=performance.now(),dt=Math.max(1,t-lastT);
+                vx=dx/dt*16;vy=dy/dt*16;lastT=t;
+                requestDraw();
+              }
+            }else if(ptrs.size===2){
+              p.x=e.clientX;p.y=e.clientY;
+              const q=[...ptrs.values()];
+              const d=Math.hypot(q[0].x-q[1].x,q[0].y-q[1].y)||1;
+              const mx=(q[0].x+q[1].x)/2,my=(q[0].y+q[1].y)/2;
+              const rect=vp.getBoundingClientRect();
+              zoomAt(mx-rect.left,my-rect.top,d/pinchD);
+              pinchD=d;
+            }
+          });
+          function glide(){
+            vx*=.93;vy*=.93;
+            if(Math.abs(vx)+Math.abs(vy)<.3)return;
+            tx+=vx;ty+=vy;
+            requestDraw();
+            inertia=requestAnimationFrame(glide);
+          }
+          function release(e){
+            if(!ptrs.has(e.pointerId))return;
+            const wasOne=ptrs.size===1;
+            ptrs.delete(e.pointerId);
+            vp.classList.remove('drag');
+            if(wasOne&&moved>8&&performance.now()-lastT<80){
+              inertia=requestAnimationFrame(glide);
+            }
+          }
+          vp.addEventListener('pointerup',release);
+          vp.addEventListener('pointercancel',release);
+          vp.addEventListener('wheel',e=>{
+            e.preventDefault();
+            const rect=vp.getBoundingClientRect();
+            zoomAt(e.clientX-rect.left,e.clientY-rect.top,Math.exp(-e.deltaY*0.0015));
+          },{passive:false});
+
+          /* ------------------------------ các nút ------------------------------ */
+          $('run').onclick=()=>{
+            if(running){setRunning(false);return;}
+            if(over)newGame();            // ván đã xong → bấm là chơi ván mới luôn
+            setRunning(true);
+          };
+          $('new').onclick=()=>{setRunning(true);newGame();};
+          $('auto').onclick=()=>{
+            autoNext=!autoNext;
+            $('auto').classList.toggle('on',autoNext);
+            msg(autoNext?'Tự động chơi ván mới: BẬT':'Tự động chơi ván mới: TẮT');
+          };
+          $('ctr').onclick=()=>camHome(true);
+          $('zi').onclick=()=>zoomCenter(1.3);
+          $('zo').onclick=()=>zoomCenter(1/1.3);
+          function segInit(id,cb){
+            const btns=[...$(id).querySelectorAll('button.ctl')];
+            btns.forEach(b=>b.onclick=()=>{
+              btns.forEach(x=>x.classList.remove('on'));
+              b.classList.add('on');
+              cb(b);
+            });
+          }
+          segInit('segX',b=>{budgets[1]=preset(b);msg('Bot X mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
+          segInit('segO',b=>{budgets[2]=preset(b);msg('Bot O mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
+          function preset(b){
+            return {t:+b.dataset.t,cap:+(b.dataset.cap||0),n:+(b.dataset.n||0),nv:!!b.dataset.nv};
+          }
+          segInit('segV',b=>{delayMs=+b.dataset.d;msg('Tốc độ trình diễn: '+b.textContent.trim());});
+
+          /* ----------------============== khởi động ------------------------------ */
+          const TAUNT={
+            winX:['🏆 Bot X thắng! Gà quá Bot O ơi 😜','Bot X thắng! Bot O về tập lại đi 🤣','X thắng đẹp, không đỡ nổi ⚡'],
+            winO:['🏆 Bot O thắng! Bot X bị out rồi 😎','Bot O thắng! Đổi bot X đi 😂','O thắng ngược, kịch tính dữ 🍿']
+          };
+
+          resize();
+          updStat();
+          msg('Chọn sức mạnh 2 bot rồi bấm ▶ Bắt đầu');
+
+          /* hook tiện debug / thử nghiệm tự động */
+          globalThis.__xoAdmin={
+            start:()=>{if(over)newGame();setRunning(true);},
+            stop:()=>setRunning(false),
+            newGame:newGame,
+            state:()=>({stones:stonesArr.slice(),running:running,over:over,turn:turn,
+              tally:tally,budgets:JSON.parse(JSON.stringify(budgets)),delayMs:delayMs,autoNext:autoNext})
+          };
+
+          })();
+          </script>
+          </body>
+          </html>
+          EOF
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

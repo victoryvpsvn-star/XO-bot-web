@@ -21,10 +21,166 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Tao index.html (game XO nhung san trong workflow)
+      - name: Tao index.html va worker.js (game XO nhung san trong workflow)
         run: |
           mkdir site
-          cat > site/index.html <<'EOF'
+          cat > site/worker.js <<'EOF_WORKER'
+          'use strict';
+          // XO Nối-4 engine: bàn cờ ~vô hạn (512x512 quanh gốc), cửa sổ 4 ô tăng dần,
+          // negamax + alpha-beta + TT Zobrist + iterative deepening + VCF (chuỗi ép thắng) + phòng thủ VCF.
+          const G=512,C=256,GG=G*G,WIN=1e6,MASK=(1<<20)-1;
+          const DIR=[1,G,G+1,G-1],S=[0,1,14,320,0],P=[1,8,90,1000];
+          const cnt=new Int8Array(GG*8),tc=new Int8Array(GG*2),b=new Int8Array(GG),nb=new Int8Array(GG);
+          const cl=new Int32Array(400000),pst=new Int32Array(100000),thc=[0,0,0];
+          const NBO=[];for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)NBO.push(dy*G+dx);
+          let total=0,cn=0,sp=0,stones=0,nodes=0,stop=false,deadline=0,vn=0,vlim=0,vmove=-1,reached=0;
+          // Zobrist + bảng chuyển vị
+          const Z1=new Int32Array(GG*2),Z2=new Int32Array(GG*2);
+          let seed=2463534242;function rnd(){seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed|0}
+          for(let i=0;i<GG*2;i++){Z1[i]=rnd();Z2[i]=rnd()}
+          let h1=0,h2=0;
+          const tk=new Int32Array(MASK+1),tv=new Int32Array(MASK+1),tm=new Int32Array(MASK+1),td=new Int8Array(MASK+1),tf=new Int8Array(MASK+1);
+
+          const val=w=>{const x=cnt[2*w],o=cnt[2*w+1];if(x&&o)return 0;return x?S[x]:o?-S[o]:0};
+          // theo dõi "ô thắng ngay" (cửa sổ có 3 quân 1 bên, 0 quân bên kia)
+          function thr(w,sg){
+            const x=cnt[2*w],o=cnt[2*w+1];let s;
+            if(x===3&&o===0)s=1;else if(o===3&&x===0)s=2;else return;
+            const d=(w/GG)|0,st=w-d*GG,dl=DIR[d];
+            for(let k=0;k<4;k++){const c=st+k*dl;
+              if(b[c]===0){const ix=(s-1)*GG+c,v=tc[ix];tc[ix]=v+sg;
+                if(sg>0){if(v===0)thc[s]++}else if(v===1)thc[s]--;return}}
+          }
+          function place(i,s){
+            let win=false;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
+              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,-1);total-=val(w);if(++cnt[2*w+s-1]===4)win=true}}
+            b[i]=s;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
+              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,1);total+=val(w)}}
+            let pushed=0;
+            for(let q=0;q<25;q++){const j=i+NBO[q];if(nb[j]++===0){cl[cn++]=j;pushed++}}
+            pst[sp++]=pushed;const z=(s-1)*GG+i;h1^=Z1[z];h2^=Z2[z];stones++;return win;
+          }
+          function unplace(i,s){
+            for(let q=0;q<25;q++)nb[i+NBO[q]]--;
+            cn-=pst[--sp];
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
+              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,-1);total-=val(w);cnt[2*w+s-1]--}}
+            b[i]=0;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
+              for(let k=0;k<4;k++){const w=base-k*dl;thr(w,1);total+=val(w)}}
+            const z=(s-1)*GG+i;h1^=Z1[z];h2^=Z2[z];stones--;
+          }
+          const ev=s=>s===1?total:-total;
+          function findThreat(s){const o=(s-1)*GG;for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0&&tc[o+c]>0)return c}return -1}
+          function heur(i,s){
+            let h=0;const a=s-1,o=2-s;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+i;
+              for(let k=0;k<4;k++){const w=base-k*dl,m=cnt[2*w+a],t=cnt[2*w+o];
+                if(t===0)h+=P[m];else if(m===0)h+=P[t]*.9}}
+            return h+Math.random()*.3;
+          }
+          function cands(s,width){
+            const l=[];
+            for(let q=0;q<cn;q++){const c=cl[q];if(b[c]===0)l.push([heur(c,s),c])}
+            l.sort((a,c)=>c[0]-a[0]);
+            const out=[];for(let q=0;q<l.length&&q<width;q++)out.push(l[q][1]);return out;
+          }
+          // ---- VCF: bên A liên tục tạo "ba" ép B chặn cho tới khi có 2 đường thắng ----
+          function makes3(c,A){const D=2-A+1-1;const a=A-1,o=2-A;
+            for(let d=0;d<4;d++){const dl=DIR[d],base=d*GG+c;
+              for(let k=0;k<4;k++){const w=base-k*dl;if(cnt[2*w+a]===2&&cnt[2*w+o]===0)return true}}
+            return false}
+          function defend(A,depth){ // A vừa đi, B=3-A đến lượt
+            const D=3-A;
+            if(thc[D]>0)return false;
+            if(thc[A]===0)return false;
+            if(thc[A]>1)return true;
+            const t=findThreat(A);place(t,D);const r=vcf(A,depth-1);unplace(t,D);return r;
+          }
+          function vcf(A,depth){
+            if(thc[A]>0)return true;
+            if(depth<=0||++vn>vlim)return false;
+            const D=3-A;
+            if(thc[D]>0){
+              if(thc[D]>1)return false;
+              const c=findThreat(D);place(c,A);const r=defend(A,depth);unplace(c,A);
+              if(r)vmove=c;return r;
+            }
+            const n=cn,list=[];
+            for(let q=0;q<n;q++){const c=cl[q];if(b[c]===0&&makes3(c,A))list.push(c)}
+            for(const c of list){
+              place(c,A);const r=defend(A,depth-1);unplace(c,A);
+              if(r){vmove=c;return true}
+              if(vn>vlim)return false;
+            }
+            return false;
+          }
+          // ---- Negamax ----
+          function nega(depth,alpha,beta,s,ply){
+            if((++nodes&1023)===0&&performance.now()>deadline)stop=true;
+            if(stop)return 0;
+            const o=3-s;
+            if(thc[s]>0)return WIN-ply;
+            if(thc[o]>1)return-(WIN-ply-1);
+            if(ply>48)return ev(s);
+            let forced=-1;
+            if(thc[o]===1)forced=findThreat(o);
+            else if(depth<=0){vn=0;vlim=500;if(vcf(s,3))return WIN-ply-4;return ev(s)}
+            const idx=h1&MASK;let ttm=-1;
+            if(tk[idx]===h2){ttm=tm[idx];
+              if(forced<0&&td[idx]>=depth){let v=tv[idx];if(v>WIN-1000)v-=ply;else if(v<-WIN+1000)v+=ply;
+                const f=tf[idx];if(f===0||(f===1&&v>=beta)||(f===2&&v<=alpha))return v}}
+            let list;
+            if(forced>=0)list=[forced];
+            else{list=cands(s,depth>=5?12:depth>=3?10:8);if(!list.length)return 0;
+              if(ttm>=0&&b[ttm]===0){const p=list.indexOf(ttm);if(p>0)list.splice(p,1);if(p!==0)list.unshift(ttm)}}
+            const ad=alpha,nd=forced>=0?depth:depth-1;let best=-Infinity,bm=-1;
+            for(const i of list){
+              place(i,s);const v=-nega(nd,-beta,-alpha,o,ply+1);unplace(i,s);
+              if(stop)return 0;
+              if(v>best){best=v;bm=i}if(v>alpha)alpha=v;if(alpha>=beta)break;
+            }
+            let sv=best;if(sv>WIN-1000)sv+=ply;else if(sv<-WIN+1000)sv-=ply;
+            if(td[idx]<=depth||tk[idx]!==h2){tk[idx]=h2;tv[idx]=sv;tm[idx]=bm;td[idx]=depth;tf[idx]=best<=ad?2:best>=beta?1:0}
+            return best;
+          }
+          function think(s){
+            const o=3-s;reached=0;
+            if(stones===0)return C*G+C;
+            if(thc[s]>0)return findThreat(s);
+            if(thc[o]>0)return findThreat(o);
+            vn=0;vlim=150000;if(vcf(s,14)&&vmove>=0&&b[vmove]===0){reached=99;return vmove}
+            let list=cands(s,22);
+            vn=0;vlim=80000;
+            if(vcf(o,12)){ // đối thủ có chuỗi ép thắng nếu mình bỏ lượt -> chỉ giữ nước đỡ được
+              const safe=[];
+              for(const m of list){place(m,s);vn=0;vlim=50000;const bad=vcf(o,12);unplace(m,s);if(!bad)safe.push(m)}
+              if(safe.length)list=safe;
+            }
+            let best=list[0];stop=false;nodes=0;
+            for(let d=2;d<=40;d++){
+              let alpha=-Infinity,bs=-Infinity,bm=list[0];
+              for(const i of list){place(i,s);const v=-nega(d-1,-Infinity,-alpha,o,1);unplace(i,s);
+                if(stop)break;if(v>bs){bs=v;bm=i}if(v>alpha)alpha=v}
+              if(stop)break;
+              best=bm;reached=d;list=[bm].concat(list.filter(x=>x!==bm));
+              if(Math.abs(bs)>WIN-100)break;
+            }
+            return best;
+          }
+          onmessage=e=>{
+            const m=e.data;
+            if(m.x!==undefined&&m.x!==null)place((m.y+C)*G+m.x+C,m.hs);
+            if(m.t==='think'){
+              const t0=performance.now();deadline=t0+m.ms;
+              const i=think(m.s);place(i,m.s);
+              postMessage({x:i%G-C,y:((i/G)|0)-C,d:reached,n:nodes,ms:Math.round(performance.now()-t0),t:thc[m.s]>0?1:0});
+            }
+          };
+          EOF_WORKER
+          cat > site/index.html <<'EOF_HTML'
           <!DOCTYPE html>
           <html lang="vi">
           <head>
@@ -37,186 +193,153 @@ jobs:
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
           html,body{height:100%}
           body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none}
-          header{padding:8px 12px 6px;text-align:center;flex:none;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
-          h1{margin:0;font-size:1.25rem}
-          #msg{min-height:1.5em;margin:4px 0 6px;font-weight:600}
+          header{padding:8px 12px 6px;text-align:center;flex:none;background:var(--bg);border-bottom:1px solid var(--line)}
+          h1{margin:0;font-size:1.2rem}
+          #msg{min-height:1.5em;margin:4px 0 2px;font-weight:600}
+          #stat{min-height:1.1em;font-size:.75rem;opacity:.6;margin-bottom:5px}
           .bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
-          button.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem;font-weight:600;cursor:pointer}
-          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;
-            background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:24px 24px}
+          button.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.92rem;font-weight:600;cursor:pointer}
+          button.ctl.on{background:var(--o);color:#fff;border-color:var(--o)}
+          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
           #vp.drag{cursor:grabbing}
-          #board{position:absolute;left:0;top:0;transform-origin:0 0;display:grid;grid-template-columns:repeat(15,44px);gap:1px;background:var(--line);
-            box-shadow:0 0 0 2px var(--line),0 8px 30px rgba(0,0,0,.25);will-change:transform}
-          #board.anim{transition:transform .3s ease}
-          .c{width:44px;height:44px;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:27px;font-weight:800;color:var(--fg)}
-          #vp:not(.drag) .c:not(.x):not(.o):hover{background:var(--last)}
-          .c.x{color:var(--x)}.c.o{color:var(--o)}
-          .c.last{background:var(--last)}.c.win{background:var(--hl)}
-          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.78rem;padding:0 8px}
+          canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.76rem;padding:0 8px}
           </style>
           </head>
           <body>
           <header>
             <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
             <div id="msg"></div>
+            <div id="stat"></div>
             <div class="bar">
+              <button class="ctl on" id="fh">🙋 Tôi đi trước (X)</button>
+              <button class="ctl" id="fb">🤖 Bot đi trước (X)</button>
               <button class="ctl" id="new">Ván mới</button>
               <button class="ctl" id="ctr">🎯 Về giữa</button>
               <button class="ctl" id="zi">＋</button>
               <button class="ctl" id="zo">－</button>
             </div>
           </header>
-          <div id="vp"><div id="board"></div><small>Kéo để di chuyển bản đồ · cuộn chuột / chụm 2 ngón để zoom · chạm để đánh · Bot cầm X đi trước</small></div>
+          <div id="vp"><canvas id="cv"></canvas><small>Bản đồ vô hạn: kéo để di chuyển · cuộn chuột / chụm 2 ngón để zoom · chạm để đánh · Bot chạy trong Web Worker</small></div>
           <script>
-          const N=15,NN=N*N,WIN=1e6;
-          const S=[0,1,12,250,100000],P=[1,8,80,900];
-          // Bot luôn ở mức mạnh nhất, cố định
-          const BOT_MS=1600,BOT_DEPTH=16;
-          // windows (4 ô liền nhau)
-          const wins=[],cw=Array.from({length:NN},()=>[]);
-          for(let r=0;r<N;r++)for(let c=0;c<N;c++)for(const[dr,dc]of[[0,1],[1,0],[1,1],[1,-1]]){
-            const er=r+3*dr,ec=c+3*dc;if(er<0||er>=N||ec<0||ec>=N)continue;
-            const w=[];for(let k=0;k<4;k++)w.push((r+k*dr)*N+c+k*dc);
-            const id=wins.length;wins.push(w);w.forEach(i=>cw[i].push(id));
-          }
-          const W=wins.length;
-          const nbrs=Array.from({length:NN},(_,i)=>{const r=i/N|0,c=i%N,a=[];
-            for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++){const y=r+dr,x=c+dc;if(y>=0&&y<N&&x>=0&&x<N)a.push(y*N+x)}return a});
-          let b=new Int8Array(NN),cnt=new Int8Array(W*2),nb=new Int8Array(NN),total=0,mark=new Uint8Array(NN);
-          let nodes=0,stop=false,deadline=0;
-          const val=w=>{const x=cnt[2*w],o=cnt[2*w+1];if(x&&o)return 0;return x?S[x]:o?-S[o]:0};
-          function place(i,s){b[i]=s;let win=false;
-            for(const w of cw[i]){total-=val(w);const k=2*w+s-1;cnt[k]++;total+=val(w);if(cnt[k]===4)win=true}
-            for(const j of nbrs[i])nb[j]++;return win}
-          function unplace(i,s){
-            for(const w of cw[i]){total-=val(w);cnt[2*w+s-1]--;total+=val(w)}
-            for(const j of nbrs[i])nb[j]--;b[i]=0}
-          function threats(s){const out=[],a=s-1,o=2-s;
-            for(let w=0;w<W;w++)if(cnt[2*w+a]===3&&cnt[2*w+o]===0){
-              for(const c of wins[w])if(b[c]===0&&!mark[c]){mark[c]=1;out.push(c)}}
-            for(const c of out)mark[c]=0;return out}
-          function heur(i,s){let h=0;
-            for(const w of cw[i]){const m=cnt[2*w+s-1],t=cnt[2*w+2-s];
-              if(t===0)h+=P[m];else if(m===0)h+=P[t]*.9}
-            return h+Math.random()*.5}
-          function cands(s,width){const l=[];
-            for(let i=0;i<NN;i++)if(b[i]===0&&nb[i]>0)l.push([heur(i,s),i]);
-            l.sort((a,c)=>c[0]-a[0]);return l.slice(0,width).map(x=>x[1])}
-          function nega(depth,alpha,beta,s,ply){
-            if((++nodes&511)===0&&performance.now()>deadline)stop=true;
-            if(stop)return 0;
-            if(threats(s).length)return WIN-ply;
-            const op=threats(3-s);let list;
-            if(op.length>1)return-(WIN-ply-1);
-            if(op.length===1){if(depth<-6)return s===1?total:-total;list=op}
-            else{if(depth<=0)return s===1?total:-total;
-              list=cands(s,depth>=3?12:9);if(!list.length)return 0}
-            let best=-Infinity;
-            for(const i of list){place(i,s);const v=-nega(depth-1,-beta,-alpha,3-s,ply+1);unplace(i,s);
-              if(stop)return 0;if(v>best)best=v;if(best>alpha)alpha=best;if(alpha>=beta)break}
-            return best}
-          function botMove(s){
-            const mine=threats(s);if(mine.length)return mine[0];
-            const op=threats(3-s);if(op.length)return op[0];
-            let list=cands(s,18);if(!list.length)return(NN/2)|0;
-            let best=list[0];stop=false;nodes=0;deadline=performance.now()+BOT_MS;
-            for(let d=2;d<=BOT_DEPTH;d++){
-              let alpha=-Infinity,bs=-Infinity,bm=list[0];
-              for(const i of list){place(i,s);const v=-nega(d-1,-Infinity,-alpha,3-s,1);unplace(i,s);
-                if(stop)break;if(v>bs){bs=v;bm=i}if(v>alpha)alpha=v}
-              if(stop)break;best=bm;list=[bm,...list.filter(x=>x!==bm)];
-              if(Math.abs(bs)>WIN-100)break}
-            return best}
-
-          // ---------- UI ----------
-          const CELL=44,PITCH=45,BS=N*PITCH-1;
-          const vp=document.getElementById('vp'),boardEl=document.getElementById('board'),msg=document.getElementById('msg');
-          const el=[];for(let i=0;i<NN;i++){const d=document.createElement('div');d.className='c';boardEl.appendChild(d);el.push(d)}
-          const ME=2; // người chơi luôn cầm O, bot cầm X đi trước
-          let over=false,last=-1,busy=false;
+          const CELL=44,LIM=240,BOT_MS=3000;
+          const vp=document.getElementById('vp'),cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+          const msg=document.getElementById('msg'),stat=document.getElementById('stat');
+          let W=0,H=0,dpr=1,sc=1,ox=0,oy=0,col={};
+          const list=[],map=new Map();
+          let over=false,busy=false,last=null,win=null,wk=null,firstMode='human',humanSide=1,botSide=2,hover=null,dirty=true;
+          const key=(x,y)=>x+','+y,pick=a=>a[Math.random()*a.length|0];
           const taunt={think:['Hmm… đang nghĩ cách lươn 😏','Để xem bạn có đỡ nổi không…','Bot đang giăng bẫy…'],
             threat:['Ba mở rồi nha! 😈','Cẩn thận đó, chặn đi!','Hai đường luôn, chịu chưa? 😎']};
-          const pick=a=>a[Math.random()*a.length|0];
+          const me=()=>humanSide===1?'X':'O';
 
-          // --- bản đồ kéo thả kiểu Google Maps ---
-          let tx=0,ty=0,sc=1;
-          function apply(){
-            const vw=vp.clientWidth,vh=vp.clientHeight,m=90,w=BS*sc;
-            tx=Math.min(vw-m,Math.max(m-w,tx));ty=Math.min(vh-m,Math.max(m-w,ty));
-            boardEl.style.transform='translate('+tx+'px,'+ty+'px) scale('+sc+')'}
-          function centerOn(px,py){tx=vp.clientWidth/2-px*sc;ty=vp.clientHeight/2-py*sc;apply()}
-          function zoomAt(cx,cy,f){const ns=Math.min(2.2,Math.max(.35,sc*f));
-            tx=cx-(cx-tx)*ns/sc;ty=cy-(cy-ty)*ns/sc;sc=ns;apply()}
-          function animTo(fn){boardEl.classList.add('anim');fn();setTimeout(()=>boardEl.classList.remove('anim'),350)}
-          const cellXY=i=>[(i%N)*PITCH+CELL/2,(i/N|0)*PITCH+CELL/2];
-          function ensureVisible(i){const[px,py]=cellXY(i),sx=tx+px*sc,sy=ty+py*sc,m=70;
-            if(sx<m||sy<m||sx>vp.clientWidth-m||sy>vp.clientHeight-m)animTo(()=>centerOn(px,py))}
+          function colors(){const s=getComputedStyle(document.documentElement);
+            for(const k of['bg','line','card','x','o','hl','last','fg'])col[k]=s.getPropertyValue('--'+k).trim()}
+          function resize(){dpr=window.devicePixelRatio||1;const nw=vp.clientWidth,nh=vp.clientHeight;
+            ox+=(nw-W)/2;oy+=(nh-H)/2;W=nw;H=nh;cv.width=W*dpr;cv.height=H*dpr;colors();dirty=true}
+          function center(x,y){const cs=CELL*sc;ox=W/2-(x+.5)*cs;oy=H/2-(y+.5)*cs;dirty=true}
+          function zoomAt(cx,cy,f){const ns=Math.min(3,Math.max(.2,sc*f));ox=cx-(cx-ox)*ns/sc;oy=cy-(cy-oy)*ns/sc;sc=ns;dirty=true}
 
-          const ptrs=new Map();let moved=0,vx=0,vy=0,lastT=0,pinch=0,inertia=0;
-          const pts=()=>[...ptrs.values()];
-          const dist=()=>{const[a,c]=pts();return Math.hypot(a.x-c.x,a.y-c.y)||1};
+          // ---- vẽ canvas (chỉ vẽ phần nhìn thấy -> bản đồ vô hạn, rất nhẹ) ----
+          function draw(){
+            ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=col.bg;ctx.fillRect(0,0,W,H);
+            const cs=CELL*sc,x0=Math.floor(-ox/cs),x1=Math.ceil((W-ox)/cs),y0=Math.floor(-oy/cs),y1=Math.ceil((H-oy)/cs);
+            const fill=(x,y,c)=>{ctx.fillStyle=c;ctx.fillRect(ox+x*cs,oy+y*cs,cs,cs)};
+            if(hover&&!over&&!busy&&!map.has(key(hover[0],hover[1])))fill(hover[0],hover[1],col.last);
+            if(last)fill(last[0],last[1],col.last);
+            if(win)for(const k of win){const[x,y]=k.split(',');fill(+x,+y,col.hl)}
+            if(cs>7){ctx.strokeStyle=col.line;ctx.lineWidth=1;ctx.beginPath();
+              for(let x=x0;x<=x1;x++){const px=Math.round(ox+x*cs)+.5;ctx.moveTo(px,0);ctx.lineTo(px,H)}
+              for(let y=y0;y<=y1;y++){const py=Math.round(oy+y*cs)+.5;ctx.moveTo(0,py);ctx.lineTo(W,py)}
+              ctx.stroke()}
+            ctx.lineCap='round';ctx.lineWidth=Math.max(1.5,cs*.11);const r=cs*.27;
+            for(const s of list){if(s.x<x0||s.x>x1||s.y<y0||s.y>y1)continue;
+              const cx=ox+(s.x+.5)*cs,cy=oy+(s.y+.5)*cs;ctx.beginPath();
+              if(s.s===1){ctx.strokeStyle=col.x;ctx.moveTo(cx-r,cy-r);ctx.lineTo(cx+r,cy+r);ctx.moveTo(cx+r,cy-r);ctx.lineTo(cx-r,cy+r)}
+              else{ctx.strokeStyle=col.o;ctx.arc(cx,cy,r*1.05,0,7)}
+              ctx.stroke()}
+          }
+          (function loop(){if(dirty){dirty=false;draw()}requestAnimationFrame(loop)})();
+
+          // ---- kéo / zoom / chạm ----
+          const ptrs=new Map();let moved=0,vx=0,vy=0,lastT=0,pinch=0,inertia=0,anim=0;
+          const pts=()=>[...ptrs.values()],dist=()=>{const[a,c]=pts();return Math.hypot(a.x-c.x,a.y-c.y)||1};
           const mid=()=>{const[a,c]=pts();return{x:(a.x+c.x)/2,y:(a.y+c.y)/2}};
-          vp.addEventListener('pointerdown',e=>{
-            cancelAnimationFrame(inertia);boardEl.classList.remove('anim');
+          const cellAt=(cx,cy)=>{const r=vp.getBoundingClientRect(),cs=CELL*sc;return[Math.floor((cx-r.left-ox)/cs),Math.floor((cy-r.top-oy)/cs)]};
+          vp.addEventListener('pointerdown',e=>{cancelAnimationFrame(inertia);cancelAnimationFrame(anim);
             vp.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
-            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now()}
-            else if(ptrs.size===2){pinch=dist();moved=99}});
+            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now()}else if(ptrs.size===2){pinch=dist();moved=99}});
           vp.addEventListener('pointermove',e=>{
-            const p=ptrs.get(e.pointerId);if(!p)return;
-            if(ptrs.size===1){
-              const dx=e.clientX-p.x,dy=e.clientY-p.y;moved+=Math.abs(dx)+Math.abs(dy);
-              if(moved>8){tx+=dx;ty+=dy;apply();vp.classList.add('drag');
+            const p=ptrs.get(e.pointerId);
+            if(!p){if(e.pointerType==='mouse'){hover=cellAt(e.clientX,e.clientY);dirty=true}return}
+            if(ptrs.size===1){const dx=e.clientX-p.x,dy=e.clientY-p.y;moved+=Math.abs(dx)+Math.abs(dy);
+              if(moved>8){ox+=dx;oy+=dy;dirty=true;vp.classList.add('drag');
                 const t=performance.now(),dt=Math.max(1,t-lastT);vx=dx/dt*16;vy=dy/dt*16;lastT=t}
               p.x=e.clientX;p.y=e.clientY}
-            else if(ptrs.size===2){
-              const old=mid();p.x=e.clientX;p.y=e.clientY;
-              const d=dist(),m=mid(),r=vp.getBoundingClientRect();
-              zoomAt(m.x-r.left,m.y-r.top,d/pinch);tx+=m.x-old.x;ty+=m.y-old.y;pinch=d;apply()}});
-          function glide(){vx*=.93;vy*=.93;if(Math.abs(vx)+Math.abs(vy)<.3)return;tx+=vx;ty+=vy;apply();inertia=requestAnimationFrame(glide)}
-          function release(e,tap){
-            if(!ptrs.has(e.pointerId))return;
-            const wasOne=ptrs.size===1;ptrs.delete(e.pointerId);vp.classList.remove('drag');
-            if(wasOne){
-              if(moved<=8){if(tap)tapAt(e.clientX,e.clientY)}
+            else if(ptrs.size===2){const old=mid();p.x=e.clientX;p.y=e.clientY;const d=dist(),m=mid(),r=vp.getBoundingClientRect();
+              zoomAt(m.x-r.left,m.y-r.top,d/pinch);ox+=m.x-old.x;oy+=m.y-old.y;pinch=d;dirty=true}});
+          function glide(){vx*=.93;vy*=.93;if(Math.abs(vx)+Math.abs(vy)<.3)return;ox+=vx;oy+=vy;dirty=true;inertia=requestAnimationFrame(glide)}
+          function release(e,tap){if(!ptrs.has(e.pointerId))return;
+            const one=ptrs.size===1;ptrs.delete(e.pointerId);vp.classList.remove('drag');
+            if(one){if(moved<=8){if(tap){const[x,y]=cellAt(e.clientX,e.clientY);human(x,y)}}
               else if(performance.now()-lastT<80)inertia=requestAnimationFrame(glide)}}
           vp.addEventListener('pointerup',e=>release(e,true));
           vp.addEventListener('pointercancel',e=>release(e,false));
+          vp.addEventListener('pointerleave',()=>{hover=null;dirty=true});
           vp.addEventListener('wheel',e=>{e.preventDefault();const r=vp.getBoundingClientRect();
             zoomAt(e.clientX-r.left,e.clientY-r.top,Math.exp(-e.deltaY*.0015))},{passive:false});
-          function tapAt(cx,cy){const r=vp.getBoundingClientRect();
-            const x=(cx-r.left-tx)/sc,y=(cy-r.top-ty)/sc;
-            const c=Math.floor(x/PITCH),rr=Math.floor(y/PITCH);
-            if(x<0||y<0||c>=N||rr>=N)return;human(rr*N+c)}
-          window.addEventListener('resize',apply);
-          document.getElementById('ctr').onclick=()=>animTo(()=>centerOn(BS/2,BS/2));
-          document.getElementById('zi').onclick=()=>animTo(()=>zoomAt(vp.clientWidth/2,vp.clientHeight/2,1.3));
-          document.getElementById('zo').onclick=()=>animTo(()=>zoomAt(vp.clientWidth/2,vp.clientHeight/2,1/1.3));
+          window.addEventListener('resize',resize);
+          matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{colors();dirty=true});
+          function glideTo(x,y,z){cancelAnimationFrame(anim);const a=[ox,oy,sc],t0=performance.now();
+            const step=t=>{const k=Math.min(1,(t-t0)/300),e=1-Math.pow(1-k,3);
+              sc=a[2]+((z||a[2])-a[2])*e;const cs=CELL*sc;
+              ox=a[0]+(W/2-(x+.5)*cs-a[0])*e;oy=a[1]+(H/2-(y+.5)*cs-a[1])*e;dirty=true;if(k<1)anim=requestAnimationFrame(step)};
+            anim=requestAnimationFrame(step)}
+          function ensureVisible(x,y){const cs=CELL*sc,sx=ox+(x+.5)*cs,sy=oy+(y+.5)*cs,m=70;
+            if(sx<m||sy<m||sx>W-m||sy>H-m)glideTo(x,y)}
+          document.getElementById('ctr').onclick=()=>glideTo(last?last[0]:0,last?last[1]:0);
+          document.getElementById('zi').onclick=()=>zoomAt(W/2,H/2,1.3);
+          document.getElementById('zo').onclick=()=>zoomAt(W/2,H/2,1/1.3);
 
-          // --- game ---
-          function render(line=[]){for(let i=0;i<NN;i++){const e=el[i];e.textContent=b[i]===1?'X':b[i]===2?'O':'';
-            e.className='c'+(b[i]===1?' x':b[i]===2?' o':'')+(i===last?' last':'')+(line.includes(i)?' win':'')}}
-          function finish(i,s,win){
-            if(win){over=true;const w=cw[i].find(w=>cnt[2*w+s-1]===4);render(wins[w]);
-              msg.textContent=s===ME?'🎉 Bạn thắng! Hiếm có khó tìm đó.':'🤖 Bot thắng! Gà quá bạn ơi 😜';return true}
-            if(!b.includes(0)){over=true;render();msg.textContent='Hòa! Cũng lì đó 🤝';return true}
+          // ---- luật chơi ----
+          const at=(x,y)=>{const v=map.get(key(x,y));return v||0};
+          function lineOf(x,y,s){
+            for(const[dx,dy]of[[1,0],[0,1],[1,1],[1,-1]]){
+              const ln=[key(x,y)];
+              for(const g of[1,-1]){let k=1;while(at(x+g*k*dx,y+g*k*dy)===s){ln.push(key(x+g*k*dx,y+g*k*dy));k++}}
+              if(ln.length>=4)return ln}
+            return null}
+          function add(x,y,s){map.set(key(x,y),s);list.push({x,y,s});last=[x,y];
+            const ln=lineOf(x,y,s);dirty=true;
+            if(ln){over=true;win=ln;msg.textContent=s===humanSide?'🎉 Bạn thắng! Hiếm có khó tìm đó.':'🤖 Bot thắng! Gà quá bạn ơi 😜';return true}
             return false}
-          function human(i){if(over||busy||b[i])return;
-            last=i;const w=place(i,ME);render();if(finish(i,ME,w))return;
-            busy=true;msg.textContent=pick(taunt.think);setTimeout(bot,40)}
-          function bot(){const s=3-ME;const i=botMove(s);
-            last=i;const w=place(i,s);busy=false;render();ensureVisible(i);if(finish(i,s,w))return;
-            const t=threats(s).length;
-            msg.textContent=t>=1?pick(taunt.threat):'Tới lượt bạn (O)'}
-          function reset(){b.fill(0);cnt.fill(0);nb.fill(0);total=0;over=false;last=-1;busy=true;
-            render();sc=1;centerOn(BS/2,BS/2);
-            msg.textContent='Bot đi trước nha 😎';
-            setTimeout(()=>{const c=(NN/2)|0;last=c;place(c,1);busy=false;render();msg.textContent='Tới lượt bạn (O)'},300)}
+          function human(x,y){
+            if(over||busy||Math.abs(x)>LIM||Math.abs(y)>LIM||map.has(key(x,y)))return;
+            if(add(x,y,humanSide))return;
+            busy=true;msg.textContent=pick(taunt.think);stat.textContent='';
+            wk.postMessage({t:'think',s:botSide,ms:BOT_MS,x,y,hs:humanSide})}
+          function newWorker(){
+            if(wk)wk.terminate();wk=new Worker('worker.js');
+            wk.onmessage=e=>{const m=e.data;busy=false;
+              if(add(m.x,m.y,botSide))return;ensureVisible(m.x,m.y);
+              msg.textContent=m.t?pick(taunt.threat):'Tới lượt bạn ('+me()+')';
+              stat.textContent='Bot: sâu '+(m.d>=99?'VCF':m.d)+' · '+m.n.toLocaleString()+' nút · '+m.ms+'ms'}}
+          function reset(){
+            newWorker();list.length=0;map.clear();over=false;last=null;win=null;sc=1;stat.textContent='';
+            humanSide=firstMode==='human'?1:2;botSide=3-humanSide;center(0,0);
+            if(firstMode==='human'){busy=false;msg.textContent='Bạn đi trước (X) – chạm vào ô bất kỳ'}
+            else{busy=true;msg.textContent='Bot đi trước nha 😎';wk.postMessage({t:'think',s:botSide,ms:BOT_MS})}}
+          function setMode(m){firstMode=m;
+            document.getElementById('fh').classList.toggle('on',m==='human');
+            document.getElementById('fb').classList.toggle('on',m==='bot');reset()}
+          document.getElementById('fh').onclick=()=>setMode('human');
+          document.getElementById('fb').onclick=()=>setMode('bot');
           document.getElementById('new').onclick=reset;
-          reset();
+          resize();reset();
           </script>
           </body>
           </html>
-          EOF
+          EOF_HTML
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

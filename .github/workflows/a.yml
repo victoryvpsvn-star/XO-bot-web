@@ -29,41 +29,49 @@ jobs:
           <html lang="vi">
           <head>
           <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
           <title>XO Bá Đạo – Nối 4</title>
           <style>
           :root{--bg:#f4f1ea;--fg:#1d1d1f;--card:#fff;--line:#d8d2c4;--x:#d6336c;--o:#1c7ed6;--hl:#ffe066;--last:#b2f2bb}
           @media (prefers-color-scheme:dark){:root{--bg:#16171a;--fg:#ececec;--card:#222428;--line:#3a3d44;--x:#ff6b9d;--o:#74c0fc;--hl:#7c6a00;--last:#2b5a36}}
-          *{box-sizing:border-box}
-          body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;min-height:100vh}
-          h1{margin:4px 0 2px;font-size:1.5rem}
-          #msg{min-height:1.6em;margin:6px 0 10px;font-weight:600;text-align:center}
-          .bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-bottom:12px}
-          select,button.ctl{padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem}
-          button.ctl{cursor:pointer;font-weight:600}
-          #board{display:grid;grid-template-columns:repeat(15,var(--s));gap:1px;background:var(--line);border:2px solid var(--line);--s:min(6.1vw,38px);max-width:100%}
-          .c{width:var(--s);height:var(--s);background:var(--card);border:0;padding:0;font-size:calc(var(--s)*.62);font-weight:800;cursor:pointer;color:var(--fg)}
-          .c:hover:not(:disabled){background:var(--last)}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{height:100%}
+          body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none}
+          header{padding:8px 12px 6px;text-align:center;flex:none;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
+          h1{margin:0;font-size:1.25rem}
+          #msg{min-height:1.5em;margin:4px 0 6px;font-weight:600}
+          .bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+          button.ctl{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:.95rem;font-weight:600;cursor:pointer}
+          #vp{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;
+            background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:24px 24px}
+          #vp.drag{cursor:grabbing}
+          #board{position:absolute;left:0;top:0;transform-origin:0 0;display:grid;grid-template-columns:repeat(15,44px);gap:1px;background:var(--line);
+            box-shadow:0 0 0 2px var(--line),0 8px 30px rgba(0,0,0,.25);will-change:transform}
+          #board.anim{transition:transform .3s ease}
+          .c{width:44px;height:44px;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:27px;font-weight:800;color:var(--fg)}
+          #vp:not(.drag) .c:not(.x):not(.o):hover{background:var(--last)}
           .c.x{color:var(--x)}.c.o{color:var(--o)}
           .c.last{background:var(--last)}.c.win{background:var(--hl)}
-          .c:disabled{cursor:default}
-          small{opacity:.7;margin-top:10px;text-align:center}
+          small{position:absolute;left:0;right:0;bottom:6px;text-align:center;opacity:.65;pointer-events:none;font-size:.78rem;padding:0 8px}
           </style>
           </head>
           <body>
-          <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
-          <div id="msg"></div>
-          <div class="bar">
-            <select id="side"><option value="1">Bạn cầm X (đi trước)</option><option value="2">Bạn cầm O (bot đi trước)</option></select>
-            <select id="lvl"><option value="0">Dễ</option><option value="1">Thường</option><option value="2" selected>Bá đạo</option></select>
-            <button class="ctl" id="new">Ván mới</button>
-          </div>
-          <div id="board"></div>
-          <small>Bàn 15×15 · 4 quân liền hàng/cột/chéo thắng. Cẩn thận “ba mở” – bot rất lươn!</small>
+          <header>
+            <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
+            <div id="msg"></div>
+            <div class="bar">
+              <button class="ctl" id="new">Ván mới</button>
+              <button class="ctl" id="ctr">🎯 Về giữa</button>
+              <button class="ctl" id="zi">＋</button>
+              <button class="ctl" id="zo">－</button>
+            </div>
+          </header>
+          <div id="vp"><div id="board"></div><small>Kéo để di chuyển bản đồ · cuộn chuột / chụm 2 ngón để zoom · chạm để đánh · Bot cầm X đi trước</small></div>
           <script>
           const N=15,NN=N*N,WIN=1e6;
           const S=[0,1,12,250,100000],P=[1,8,80,900];
-          const LV=[{ms:150,d:2},{ms:700,d:6},{ms:2000,d:12}];
+          // Bot luôn ở mức mạnh nhất, cố định
+          const BOT_MS=1600,BOT_DEPTH=16;
           // windows (4 ô liền nhau)
           const wins=[],cw=Array.from({length:NN},()=>[]);
           for(let r=0;r<N;r++)for(let c=0;c<N;c++)for(const[dr,dc]of[[0,1],[1,0],[1,1],[1,-1]]){
@@ -102,51 +110,108 @@ jobs:
             if(op.length>1)return-(WIN-ply-1);
             if(op.length===1){if(depth<-6)return s===1?total:-total;list=op}
             else{if(depth<=0)return s===1?total:-total;
-              list=cands(s,depth>=3?10:8);if(!list.length)return 0}
+              list=cands(s,depth>=3?12:9);if(!list.length)return 0}
             let best=-Infinity;
             for(const i of list){place(i,s);const v=-nega(depth-1,-beta,-alpha,3-s,ply+1);unplace(i,s);
               if(stop)return 0;if(v>best)best=v;if(best>alpha)alpha=best;if(alpha>=beta)break}
             return best}
-          function botMove(s,lv){
+          function botMove(s){
             const mine=threats(s);if(mine.length)return mine[0];
             const op=threats(3-s);if(op.length)return op[0];
-            let list=cands(s,16);if(!list.length)return(NN/2)|0;
-            let best=list[0];stop=false;nodes=0;deadline=performance.now()+LV[lv].ms;
-            for(let d=2;d<=LV[lv].d;d++){
+            let list=cands(s,18);if(!list.length)return(NN/2)|0;
+            let best=list[0];stop=false;nodes=0;deadline=performance.now()+BOT_MS;
+            for(let d=2;d<=BOT_DEPTH;d++){
               let alpha=-Infinity,bs=-Infinity,bm=list[0];
               for(const i of list){place(i,s);const v=-nega(d-1,-Infinity,-alpha,3-s,1);unplace(i,s);
                 if(stop)break;if(v>bs){bs=v;bm=i}if(v>alpha)alpha=v}
               if(stop)break;best=bm;list=[bm,...list.filter(x=>x!==bm)];
               if(Math.abs(bs)>WIN-100)break}
             return best}
+
           // ---------- UI ----------
-          const boardEl=document.getElementById('board'),msg=document.getElementById('msg');
-          const el=[];for(let i=0;i<NN;i++){const d=document.createElement('button');d.className='c';d.onclick=()=>human(i);boardEl.appendChild(d);el.push(d)}
-          let me=1,over=false,last=-1,busy=false;
+          const CELL=44,PITCH=45,BS=N*PITCH-1;
+          const vp=document.getElementById('vp'),boardEl=document.getElementById('board'),msg=document.getElementById('msg');
+          const el=[];for(let i=0;i<NN;i++){const d=document.createElement('div');d.className='c';boardEl.appendChild(d);el.push(d)}
+          const ME=2; // người chơi luôn cầm O, bot cầm X đi trước
+          let over=false,last=-1,busy=false;
           const taunt={think:['Hmm… đang nghĩ cách lươn 😏','Để xem bạn có đỡ nổi không…','Bot đang giăng bẫy…'],
             threat:['Ba mở rồi nha! 😈','Cẩn thận đó, chặn đi!','Hai đường luôn, chịu chưa? 😎']};
           const pick=a=>a[Math.random()*a.length|0];
+
+          // --- bản đồ kéo thả kiểu Google Maps ---
+          let tx=0,ty=0,sc=1;
+          function apply(){
+            const vw=vp.clientWidth,vh=vp.clientHeight,m=90,w=BS*sc;
+            tx=Math.min(vw-m,Math.max(m-w,tx));ty=Math.min(vh-m,Math.max(m-w,ty));
+            boardEl.style.transform='translate('+tx+'px,'+ty+'px) scale('+sc+')'}
+          function centerOn(px,py){tx=vp.clientWidth/2-px*sc;ty=vp.clientHeight/2-py*sc;apply()}
+          function zoomAt(cx,cy,f){const ns=Math.min(2.2,Math.max(.35,sc*f));
+            tx=cx-(cx-tx)*ns/sc;ty=cy-(cy-ty)*ns/sc;sc=ns;apply()}
+          function animTo(fn){boardEl.classList.add('anim');fn();setTimeout(()=>boardEl.classList.remove('anim'),350)}
+          const cellXY=i=>[(i%N)*PITCH+CELL/2,(i/N|0)*PITCH+CELL/2];
+          function ensureVisible(i){const[px,py]=cellXY(i),sx=tx+px*sc,sy=ty+py*sc,m=70;
+            if(sx<m||sy<m||sx>vp.clientWidth-m||sy>vp.clientHeight-m)animTo(()=>centerOn(px,py))}
+
+          const ptrs=new Map();let moved=0,vx=0,vy=0,lastT=0,pinch=0,inertia=0;
+          const pts=()=>[...ptrs.values()];
+          const dist=()=>{const[a,c]=pts();return Math.hypot(a.x-c.x,a.y-c.y)||1};
+          const mid=()=>{const[a,c]=pts();return{x:(a.x+c.x)/2,y:(a.y+c.y)/2}};
+          vp.addEventListener('pointerdown',e=>{
+            cancelAnimationFrame(inertia);boardEl.classList.remove('anim');
+            vp.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+            if(ptrs.size===1){moved=0;vx=vy=0;lastT=performance.now()}
+            else if(ptrs.size===2){pinch=dist();moved=99}});
+          vp.addEventListener('pointermove',e=>{
+            const p=ptrs.get(e.pointerId);if(!p)return;
+            if(ptrs.size===1){
+              const dx=e.clientX-p.x,dy=e.clientY-p.y;moved+=Math.abs(dx)+Math.abs(dy);
+              if(moved>8){tx+=dx;ty+=dy;apply();vp.classList.add('drag');
+                const t=performance.now(),dt=Math.max(1,t-lastT);vx=dx/dt*16;vy=dy/dt*16;lastT=t}
+              p.x=e.clientX;p.y=e.clientY}
+            else if(ptrs.size===2){
+              const old=mid();p.x=e.clientX;p.y=e.clientY;
+              const d=dist(),m=mid(),r=vp.getBoundingClientRect();
+              zoomAt(m.x-r.left,m.y-r.top,d/pinch);tx+=m.x-old.x;ty+=m.y-old.y;pinch=d;apply()}});
+          function glide(){vx*=.93;vy*=.93;if(Math.abs(vx)+Math.abs(vy)<.3)return;tx+=vx;ty+=vy;apply();inertia=requestAnimationFrame(glide)}
+          function release(e,tap){
+            if(!ptrs.has(e.pointerId))return;
+            const wasOne=ptrs.size===1;ptrs.delete(e.pointerId);vp.classList.remove('drag');
+            if(wasOne){
+              if(moved<=8){if(tap)tapAt(e.clientX,e.clientY)}
+              else if(performance.now()-lastT<80)inertia=requestAnimationFrame(glide)}}
+          vp.addEventListener('pointerup',e=>release(e,true));
+          vp.addEventListener('pointercancel',e=>release(e,false));
+          vp.addEventListener('wheel',e=>{e.preventDefault();const r=vp.getBoundingClientRect();
+            zoomAt(e.clientX-r.left,e.clientY-r.top,Math.exp(-e.deltaY*.0015))},{passive:false});
+          function tapAt(cx,cy){const r=vp.getBoundingClientRect();
+            const x=(cx-r.left-tx)/sc,y=(cy-r.top-ty)/sc;
+            const c=Math.floor(x/PITCH),rr=Math.floor(y/PITCH);
+            if(x<0||y<0||c>=N||rr>=N)return;human(rr*N+c)}
+          window.addEventListener('resize',apply);
+          document.getElementById('ctr').onclick=()=>animTo(()=>centerOn(BS/2,BS/2));
+          document.getElementById('zi').onclick=()=>animTo(()=>zoomAt(vp.clientWidth/2,vp.clientHeight/2,1.3));
+          document.getElementById('zo').onclick=()=>animTo(()=>zoomAt(vp.clientWidth/2,vp.clientHeight/2,1/1.3));
+
+          // --- game ---
           function render(line=[]){for(let i=0;i<NN;i++){const e=el[i];e.textContent=b[i]===1?'X':b[i]===2?'O':'';
-            e.className='c'+(b[i]===1?' x':b[i]===2?' o':'')+(i===last?' last':'')+(line.includes(i)?' win':'');
-            e.disabled=over||b[i]!==0}}
+            e.className='c'+(b[i]===1?' x':b[i]===2?' o':'')+(i===last?' last':'')+(line.includes(i)?' win':'')}}
           function finish(i,s,win){
             if(win){over=true;const w=cw[i].find(w=>cnt[2*w+s-1]===4);render(wins[w]);
-              msg.textContent=s===me?'🎉 Bạn thắng! Bot ăn hành rồi.':'🤖 Bot thắng! Gà quá bạn ơi 😜';return true}
+              msg.textContent=s===ME?'🎉 Bạn thắng! Hiếm có khó tìm đó.':'🤖 Bot thắng! Gà quá bạn ơi 😜';return true}
             if(!b.includes(0)){over=true;render();msg.textContent='Hòa! Cũng lì đó 🤝';return true}
             return false}
           function human(i){if(over||busy||b[i])return;
-            last=i;const w=place(i,me);render();if(finish(i,me,w))return;
+            last=i;const w=place(i,ME);render();if(finish(i,ME,w))return;
             busy=true;msg.textContent=pick(taunt.think);setTimeout(bot,40)}
-          function bot(){const s=3-me;const i=botMove(s,+document.getElementById('lvl').value);
-            last=i;const w=place(i,s);busy=false;render();if(finish(i,s,w))return;
+          function bot(){const s=3-ME;const i=botMove(s);
+            last=i;const w=place(i,s);busy=false;render();ensureVisible(i);if(finish(i,s,w))return;
             const t=threats(s).length;
-            msg.textContent=t>=2?pick(taunt.threat):t===1?pick(taunt.threat):'Tới lượt bạn ('+(me===1?'X':'O')+')'}
-          function reset(){b.fill(0);cnt.fill(0);nb.fill(0);total=0;over=false;last=-1;busy=false;
-            me=+document.getElementById('side').value;render();
-            if(me===2){busy=true;msg.textContent='Bot đi trước nha 😎';setTimeout(()=>{const c=(NN/2)|0;last=c;place(c,1);busy=false;render();msg.textContent='Tới lượt bạn (O)'},300)}
-            else msg.textContent='Bạn đi trước (X). Nối 4 là thắng!'}
+            msg.textContent=t>=1?pick(taunt.threat):'Tới lượt bạn (O)'}
+          function reset(){b.fill(0);cnt.fill(0);nb.fill(0);total=0;over=false;last=-1;busy=true;
+            render();sc=1;centerOn(BS/2,BS/2);
+            msg.textContent='Bot đi trước nha 😎';
+            setTimeout(()=>{const c=(NN/2)|0;last=c;place(c,1);busy=false;render();msg.textContent='Tới lượt bạn (O)'},300)}
           document.getElementById('new').onclick=reset;
-          document.getElementById('side').onchange=reset;
           reset();
           </script>
           </body>

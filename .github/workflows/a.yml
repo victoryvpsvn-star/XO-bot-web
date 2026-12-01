@@ -7,9 +7,9 @@
 #     cưỡng chế "bốn hờ") — thấy trước cả chuỗi thắng 26 nước
 #   • Engine chạy gọn trong 1 Web Worker → UI không bao giờ khựng, tiết kiệm luồng
 #   • Bản đồ vô hạn: kéo / thu phóng thoải mái kiểu Google Maps (canvas)
-#   • Chọn Bạn đi trước hay Bot đi trước, có Đi lại, Gợi ý, thống kê độ sâu/nút
-#   • Trang /admin : bot đấu bot làm trình diễn (chọn sức mạnh từng bot,
-#     tốc độ trình diễn, tự động ván mới, tổng kết thành tích)
+#   • Bot luôn cầm X và đi trước (không còn Gợi ý); có Đi lại, thống kê độ sâu/nút
+#   • Trang /admin : bot đấu bot, 2 bot ĐỔI BÊN mỗi ván + khai cuộc ngẫu nhiên
+#     dùng chung cho cặp ván → thành tích công bằng (A–B), không còn 1 bên thắng mãi
 # ============================================================================
 name: Deploy XO game to GitHub Pages
 
@@ -71,14 +71,9 @@ jobs:
           <header>
             <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
             <div id="msg"></div>
-            <div class="seg">
-              <button class="ctl" id="stYou" title="Bắt đầu ván mới: bạn cầm X và đi trước">⚔️ Bạn đi trước</button>
-              <button class="ctl" id="stBot" title="Bắt đầu ván mới: bot cầm X và đi trước">🤖 Bot đi trước</button>
-            </div>
             <div class="bar">
               <button class="ctl" id="new">Ván mới</button>
               <button class="ctl" id="undo">↶ Đi lại</button>
-              <button class="ctl" id="hint">💡 Gợi ý</button>
               <button class="ctl" id="ctr">🎯 Về giữa</button>
               <button class="ctl" id="zi">＋</button>
               <button class="ctl" id="zo">－</button>
@@ -902,7 +897,7 @@ jobs:
              XO BÁ ĐẠO v2 — GIAO DIỆN CHÍNH (canvas, bản đồ vô hạn)
              • Engine chạy trong Web Worker (1 luồng duy nhất) — UI không bao giờ khựng
              • Pan/zoom kiểu Google Maps: kéo 1 ngón, chụm 2 ngón, cuộn chuột, quán tính
-             • Chọn ai đi trước: X luôn đi trước theo luật — bạn hoặc bot cầm X
+             • Bot luôn cầm X và đi trước (nối 4: bên đi trước có lợi thế rất lớn)
              ========================================================================== */
           'use strict';
           (function(){
@@ -931,11 +926,11 @@ jobs:
           else if(mq.addListener)mq.addListener(onTheme);
 
           /* --------------------------- trạng thái ván --------------------------- */
-          let humanP=2;              // 1=X, 2=O — quân của NGƯỜI (mặc định bot cầm X đi trước)
+          const humanP=2;           // 1=X, 2=O — NGƯỜI luôn cầm O; bot luôn cầm X và đi trước
           let stonesArr=[];          // lịch sử nước đi theo thứ tự {r,c,p}
           let stonesMap=new Map();   // tra ô nhanh
           let over=false,busy=false,hThreat=false;
-          let winLine=null,hoverCell=null,hintPulse=null;
+          let winLine=null,hoverCell=null;
           let jobId=0;
           let score={w:0,l:0};
           try{const s=JSON.parse(localStorage.getItem('xo2-score'));if(s&&s.w>=0)score=s;}catch(e){}
@@ -978,12 +973,12 @@ jobs:
               if(busy)stat(m);
               return;
             }
-            if(m.t!=='move'||m.kind==='hint')return handleHint(m);
+            if(m.t!=='move')return;
             /* ---- bot vừa đi ---- */
             if(m.err){busy=false;msg('Bot trục trặc 😵 bấm Ván mới thử lại nhé');updateButtons();return;}
             if(stonesMap.get(KOF(m.r,m.c))!==undefined){busy=false;msg('Bot trả nước lạ 🤔 bấm Ván mới nhé');updateButtons();return;}
             placeStone(m.r,m.c,botP());
-            busy=false;hintPulse=null;
+            busy=false;
             const win=winAt(m.r,m.c,botP());
             if(win){endGame(botP(),win);stat(m);return;}
             stat(m);
@@ -997,15 +992,6 @@ jobs:
             updateButtons();
             requestDraw();
           }
-          function handleHint(m){
-            if(m.err){msg('Gợi ý lỗi 😵');return;}
-            hintPulse={r:m.r,c:m.c,t0:performance.now()};
-            msg('Này, đánh ô đang nhấp nháy này 😉');
-            stat(m);
-            updateButtons();
-            requestDraw();
-          }
-
           /* --------------------------- luồng ván --------------------------- */
           function placeStone(r,c,p){
             stonesArr.push({r:r,c:c,p:p});
@@ -1045,7 +1031,6 @@ jobs:
           function humanPlay(r,c){
             if(over||busy)return;
             if(stonesMap.get(KOF(r,c))!==undefined)return;
-            hintPulse=null;
             placeStone(r,c,humanP);
             const win=winAt(r,c,humanP);
             if(win){endGame(humanP,win);return;}
@@ -1058,7 +1043,7 @@ jobs:
             ask('bot',botP(),1600);
           }
           function endGame(winner,line){
-            over=true;busy=false;winLine=line;hintPulse=null;hoverCell=null;
+            over=true;busy=false;winLine=line;hoverCell=null;
             if(winner===humanP){score.w++;msg(pick(TAUNT.lose));}
             else{score.l++;msg(pick(TAUNT.win));}
             try{localStorage.setItem('xo2-score',JSON.stringify(score));}catch(e){}
@@ -1066,7 +1051,7 @@ jobs:
           }
           function newGame(){
             jobId++;
-            over=false;busy=false;winLine=null;hoverCell=null;hintPulse=null;
+            over=false;busy=false;winLine=null;hoverCell=null;
             stonesArr=[];stonesMap=new Map();
             camHome(true);
             if(humanP===1){
@@ -1090,15 +1075,12 @@ jobs:
             stonesArr.pop();stonesArr.pop();
             stonesMap=new Map();
             for(const s of stonesArr)stonesMap.set(KOF(s.r,s.c),s.p);
-            over=false;winLine=null;hintPulse=null;
+            over=false;winLine=null;
             msg('Đi lại nhé, tới lượt bạn ('+(humanP===1?'X':'O')+')');
             updateButtons();requestDraw();
           }
           function updateButtons(){
             $('undo').disabled=busy||stonesArr.length<2;
-            $('hint').disabled=busy||over;
-            $('stYou').classList.toggle('on',humanP===1);
-            $('stBot').classList.toggle('on',humanP===2);
           }
 
           /* --------------------------- thống kê --------------------------- */
@@ -1179,10 +1161,8 @@ jobs:
                 tx=zoomAnim.x0+(zoomAnim.x1-zoomAnim.x0)*k;ty=zoomAnim.y0+(zoomAnim.y1-zoomAnim.y0)*k;}
               needDraw=true;
             }
-            const hintOn=!!hintPulse&&(performance.now()-hintPulse.t0)<5000;
-            if(hintOn)needDraw=true;
             if(needDraw){needDraw=false;draw();}
-            if(hintOn||camAnim||zoomAnim)raf=requestAnimationFrame(frame);
+            if(camAnim||zoomAnim)raf=requestAnimationFrame(frame);
           }
 
           function draw(){
@@ -1197,11 +1177,6 @@ jobs:
               drawStone(s);
             }
             if(hoverCell&&!busy&&!over)drawGhost(hoverCell.r,hoverCell.c);
-            if(hintPulse){
-              const age=performance.now()-hintPulse.t0;
-              if(age<5000)drawHint(hintPulse.r,hintPulse.c,age);
-              else hintPulse=null;
-            }
           }
           function drawGrid(r0,r1,c0,c1){
             ctx.strokeStyle=TH.line;
@@ -1296,19 +1271,6 @@ jobs:
             }
             ctx.globalAlpha=1;
           }
-          function drawHint(r,c,age){
-            const cx=tx+(c+0.5)*S,cy=ty+(r+0.5)*S;
-            const ph=(age%1100)/1100;
-            ctx.save();
-            ctx.strokeStyle=TH.o;
-            ctx.lineWidth=Math.max(2,S*0.08);
-            ctx.globalAlpha=Math.max(.15,.9*(1-ph));
-            ctx.beginPath();
-            ctx.arc(cx,cy,S*(0.3+0.28*ph),0,7);
-            ctx.stroke();
-            ctx.restore();
-          }
-
           /* --------------------------- điều khiển cảm ứng --------------------------- */
           const ptrs=new Map();
           let moved=0,vx=0,vy=0,lastT=0,pinchD=1,inertia=0;
@@ -1404,16 +1366,9 @@ jobs:
           /* --------------------------- các nút --------------------------- */
           $('new').onclick=()=>newGame();
           $('undo').onclick=()=>undo();
-          $('hint').onclick=()=>{
-            if(busy||over)return;
-            msg('Đang tìm nước hay cho bạn…');
-            ask('hint',humanP,700);
-          };
           $('ctr').onclick=()=>camHome(true);
           $('zi').onclick=()=>zoomCenter(1.3);
           $('zo').onclick=()=>zoomCenter(1/1.3);
-          $('stYou').onclick=()=>{if(humanP!==1){humanP=1;newGame();}};
-          $('stBot').onclick=()=>{if(humanP!==2){humanP=2;newGame();}};
 
           /* --------------------------- khởi động --------------------------- */
           const TAUNT={
@@ -1481,13 +1436,13 @@ jobs:
             <h1>🤖 XO Bá Đạo · Bot đấu Bot 🤖</h1>
             <div id="msg">Chọn sức mạnh 2 bot rồi bấm ▶ Bắt đầu</div>
             <div class="seg" id="segX">
-              <span class="lbl x">Bot X (đi trước):</span>
+              <span class="lbl">🅰️ Bot A:</span>
               <button class="ctl" data-t="250" data-cap="4" data-n="0.5" data-nv="1">🐣 Tập sự</button>
               <button class="ctl" data-t="800" data-cap="12" data-n="0.12">😐 Thường</button>
               <button class="ctl on" data-t="1600">😈 Bá đạo</button>
             </div>
             <div class="seg" id="segO">
-              <span class="lbl o">Bot O:</span>
+              <span class="lbl">🅱️ Bot B:</span>
               <button class="ctl" data-t="250" data-cap="4" data-n="0.5" data-nv="1">🐣 Tập sự</button>
               <button class="ctl" data-t="800" data-cap="12" data-n="0.12">😐 Thường</button>
               <button class="ctl on" data-t="1600">😈 Bá đạo</button>
@@ -1509,7 +1464,7 @@ jobs:
             </div>
             <div id="stat"></div>
           </header>
-          <div id="vp"><canvas id="cv"></canvas><small>Trình diễn 2 bot tự đánh nhau · kéo bản đồ vô hạn thoải mái · cuộn chuột / chụm 2 ngón để thu phóng</small></div>
+          <div id="vp"><canvas id="cv"></canvas><small>2 bot đổi bên mỗi ván (đi trước có lợi thế) · kéo bản đồ vô hạn thoải mái · cuộn chuột / chụm 2 ngón để thu phóng</small></div>
           <script type="text/plain" id="ai-src">
           /* ============================================================================
              XO BÁ ĐẠO v2 — ENGINE "THẦN CỜ" (chạy trong Web Worker, 1 luồng duy nhất)
@@ -2359,10 +2314,25 @@ jobs:
           let running=false,over=false,thinking=false;
           let winLine=null;
           let jobId=0,timer=0,restartTimer=0;
-          let budgets={1:{t:1600},2:{t:1600}};   // cấu hình mỗi bên: t=ms/nước, cap=trần sâu, n=nhiễu (mức yếu), nv=bỏ VCF
+          let budgets={A:{t:1600},B:{t:1600}};   // cấu hình mỗi bên: t=ms/nước, cap=trần sâu, n=nhiễu (mức yếu), nv=bỏ VCF
           let delayMs=150;                   // khoảng nghỉ giữa các nước
           let autoNext=true;
-          let tally={x:0,o:0,games:0};       // thành tích phiên
+          let tally={a:0,b:0,f:0,games:0};   // thành tích theo BOT (A/B) + số ván bên đi trước thắng
+          /* ----- công bằng: 2 bot ĐỔI BÊN mỗi ván, mỗi 2 ván dùng chung 1 khai cuộc ngẫu nhiên -----
+             (nối 4: bên đi trước gần như luôn thắng, nên nếu không đổi bên thì 1 bot thắng liên tục) */
+          let gameNo=0,opening=null,xBot='A';
+          const botOf=p=>p===1?xBot:(xBot==='A'?'B':'A');
+          function makeOpening(){
+            const r=(Math.random()*3|0)-1,c=(Math.random()*3|0)-1;
+            let a,b;
+            do{a=(Math.random()*5|0)-2;b=(Math.random()*5|0)-2;}while(a===r&&b===c);
+            return [[r,c],[a,b]];
+          }
+          function prepGame(){
+            gameNo++;
+            if(gameNo%2===1||!opening)opening=makeOpening();   // ván lẻ: khai cuộc mới · ván chẵn: giữ nguyên, đổi bên
+            xBot=(gameNo%2===1)?'A':'B';
+          }
           let info={1:null,2:null};          // thống kê nước vừa rồi của mỗi bot
 
           const histDump=()=>stonesArr.map(s=>[s.r,s.c,s.p]);
@@ -2382,7 +2352,7 @@ jobs:
           function ask(){
             jobId++;
             thinking=true;
-            const cfg=budgets[turn];
+            const cfg=budgets[botOf(turn)];
             const payload={t:'think',id:jobId,moves:histDump(),player:turn,time:cfg.t,kind:'bot',
               cap:cfg.cap||0,noise:cfg.n||0,noVcf:!!cfg.nv};
             if(worker){
@@ -2436,7 +2406,7 @@ jobs:
             if(win){endGame(p,win);return;}
             if(stonesArr.length>=300){stopAll('Hòa kỹ thuật 😅 300 nước chưa xong ai');return;}
             turn=3-turn;
-            msg('🤖 Bot '+(turn===1?'X':'O')+' đang nghĩ… '+(stonesArr.length+1)+' nước');
+            msg('🤖 Bot '+botOf(turn)+' ('+(turn===1?'X':'O')+') đang nghĩ… nước '+(stonesArr.length+1));
             scheduleNext();
           }
           function scheduleNext(){
@@ -2445,10 +2415,10 @@ jobs:
           }
           function step(){
             if(!running||over)return;
-            if(stonesArr.length===0){
-              /* bot X mở quân ngẫu nhiên quanh tâm cho mỗi ván một kiểu */
-              const r=(Math.random()*5|0)-2,c=(Math.random()*5|0)-2;
-              applyMove(r,c);
+            if(stonesArr.length<opening.length){
+              /* khai cuộc ngẫu nhiên 2 quân (cùng khai cuộc cho cặp ván đổi bên) */
+              const o=opening[stonesArr.length];
+              applyMove(o[0],o[1]);
               return;
             }
             ask();
@@ -2456,12 +2426,14 @@ jobs:
           function endGame(winner,line){
             over=true;winLine=line;thinking=false;
             tally.games++;
-            if(winner===1)tally.x++;else tally.o++;
-            msg(winner===1?pick(TAUNT.winX):pick(TAUNT.winO));
+            const wb=botOf(winner);
+            if(wb==='A')tally.a++;else tally.b++;
+            if(winner===1)tally.f++;
+            msg(pick(TAUNT.win)(wb,winner===1?'X':'O'));
             updStat();
             requestDraw();
             if(autoNext&&running){
-              msg(msg.textContent+' — chờ chút, ván mới nhé…');
+              msg(msgEl.textContent+' — chờ chút, ván mới nhé…');
               restartTimer=setTimeout(()=>{if(running)newGame();},2600);
             }else{
               setRunning(false);
@@ -2473,9 +2445,10 @@ jobs:
             stonesArr=[];stonesMap=new Map();
             turn=1;over=false;winLine=null;thinking=false;
             info[1]=null;info[2]=null;
+            prepGame();
             camHome(false);
             updStat();
-            if(running){msg('Ván mới! Bot X (hồng) đi trước 🎬');scheduleNext();}
+            if(running){msg('Ván '+gameNo+': Bot '+xBot+' cầm X (hồng) đi trước 🎬');scheduleNext();}
             else msg('Bấm ▶ Bắt đầu để 2 bot đấu nhau');
             requestDraw();
           }
@@ -2509,16 +2482,20 @@ jobs:
             if(m.lost)s+=' 💀';
             return s;
           }
+          function tallyStr(){
+            const t=tally;
+            return 'A '+t.a+'–'+t.b+' B · '+t.games+' ván · bên đi trước thắng '+t.f+'/'+t.games;
+          }
           function updStat(){
             statEl.textContent=
-              'X: '+infoStr(info[1])+scoreStr(info[1])+
-              '  ⚔️  O: '+infoStr(info[2])+scoreStr(info[2])+
-              '  ·  Trận: X '+tally.x+'–'+tally.o+' O · '+tally.games+' ván';
+              'X='+xBot+' '+infoStr(info[1])+scoreStr(info[1])+
+              '  ⚔️  O='+(xBot==='A'?'B':'A')+' '+infoStr(info[2])+scoreStr(info[2])+
+              '  ·  '+tallyStr();
           }
           function statLive(m){
-            statEl.textContent='🔄 Bot '+(turn===1?'X':'O')+' nghĩ: sâu '+(m.depth||0)+
+            statEl.textContent='🔄 Bot '+botOf(turn)+' ('+(turn===1?'X':'O')+') nghĩ: sâu '+(m.depth||0)+
               ' · '+fmtN(m.nodes||0)+' nút · '+(((m.timeMs||0)/1000).toFixed(1))+
-              's…  ·  Trận: X '+tally.x+'–'+tally.o+' O';
+              's…  ·  '+tallyStr();
           }
 
           /* ------------------------------ canvas + camera ------------------------------ */
@@ -2759,8 +2736,8 @@ jobs:
               cb(b);
             });
           }
-          segInit('segX',b=>{budgets[1]=preset(b);msg('Bot X mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
-          segInit('segO',b=>{budgets[2]=preset(b);msg('Bot O mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
+          segInit('segX',b=>{budgets.A=preset(b);msg('Bot A mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
+          segInit('segO',b=>{budgets.B=preset(b);msg('Bot B mức '+b.textContent.trim()+(preset(b).n?' (hay đột xuất '+Math.round(preset(b).n*100)+'% 😆)':''));});
           function preset(b){
             return {t:+b.dataset.t,cap:+(b.dataset.cap||0),n:+(b.dataset.n||0),nv:!!b.dataset.nv};
           }
@@ -2768,13 +2745,17 @@ jobs:
 
           /* ----------------============== khởi động ------------------------------ */
           const TAUNT={
-            winX:['🏆 Bot X thắng! Gà quá Bot O ơi 😜','Bot X thắng! Bot O về tập lại đi 🤣','X thắng đẹp, không đỡ nổi ⚡'],
-            winO:['🏆 Bot O thắng! Bot X bị out rồi 😎','Bot O thắng! Đổi bot X đi 😂','O thắng ngược, kịch tính dữ 🍿']
+            win:[
+              (b,s)=>'🏆 Bot '+b+' ('+s+') thắng! Ván này hay đó 😎',
+              (b,s)=>'Bot '+b+' ('+s+') thắng đẹp ⚡ — ván sau đổi bên nha!',
+              (b,s)=>'🎯 '+b+' hạ đối thủ khi cầm '+s+' 🍿'
+            ]
           };
 
+          prepGame();
           resize();
           updStat();
-          msg('Chọn sức mạnh 2 bot rồi bấm ▶ Bắt đầu');
+          msg('Chọn sức mạnh 2 bot rồi bấm ▶ Bắt đầu — 2 bot sẽ đổi bên mỗi ván cho công bằng');
 
           /* hook tiện debug / thử nghiệm tự động */
           globalThis.__xoAdmin={
@@ -2782,7 +2763,7 @@ jobs:
             stop:()=>setRunning(false),
             newGame:newGame,
             state:()=>({stones:stonesArr.slice(),running:running,over:over,turn:turn,
-              tally:tally,budgets:JSON.parse(JSON.stringify(budgets)),delayMs:delayMs,autoNext:autoNext})
+              tally:tally,xBot:xBot,gameNo:gameNo,opening:opening,budgets:JSON.parse(JSON.stringify(budgets)),delayMs:delayMs,autoNext:autoNext})
           };
 
           })();

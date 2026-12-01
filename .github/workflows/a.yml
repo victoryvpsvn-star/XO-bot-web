@@ -7,7 +7,7 @@
 #     cưỡng chế "bốn hờ") — thấy trước cả chuỗi thắng 26 nước
 #   • Engine chạy gọn trong 1 Web Worker → UI không bao giờ khựng, tiết kiệm luồng
 #   • Bản đồ vô hạn: kéo / thu phóng thoải mái kiểu Google Maps (canvas)
-#   • Bot luôn cầm X và đi trước (không còn Gợi ý); có Đi lại, thống kê độ sâu/nút
+#   • Chọn Bạn đi trước hay Bot đi trước, có Đi lại, thống kê độ sâu/nút (đã bỏ Gợi ý)
 #   • Trang /admin : bot đấu bot, 2 bot ĐỔI BÊN mỗi ván + khai cuộc ngẫu nhiên
 #     dùng chung cho cặp ván → thành tích công bằng (A–B), không còn 1 bên thắng mãi
 # ============================================================================
@@ -71,6 +71,10 @@ jobs:
           <header>
             <h1>XO Bá Đạo ⚔️ Nối 4 là thắng</h1>
             <div id="msg"></div>
+            <div class="seg">
+              <button class="ctl" id="stYou" title="Bắt đầu ván mới: bạn cầm X và đi trước">⚔️ Bạn đi trước</button>
+              <button class="ctl" id="stBot" title="Bắt đầu ván mới: bot cầm X và đi trước">🤖 Bot đi trước</button>
+            </div>
             <div class="bar">
               <button class="ctl" id="new">Ván mới</button>
               <button class="ctl" id="undo">↶ Đi lại</button>
@@ -112,6 +116,7 @@ jobs:
           /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
              1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
           const WVAL=[0,40,1500,10000,1000000];
+          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
 
           /* ------------------------------ trạng thái ------------------------------ */
           let N=0;                   // cạnh lưới hiện tại (N x N ô)
@@ -133,7 +138,7 @@ jobs:
           let killers=null,histT=null;
           let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
           let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
-          let nodes=0,vcfNodes=0,deadline=0,searchT0=0,aborted=false,jobCur=0;
+          let nodes=0,vcfNodes=0,vcfLimit=150000,deadline=0,searchT0=0,aborted=false,jobCur=0;
 
           const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
           const now=(typeof performance!=='undefined'&&performance.now)
@@ -528,7 +533,16 @@ jobs:
             }
 
             if(depth<=0){
-              if(forced<0)return evalSide(me);
+              if(forced<0){
+                /* nhìn qua chân trời: bên đang đi có chuỗi "bốn" cưỡng chế ngắn thì coi như thắng
+                   (giúp bot THỦ chắc hơn hẳn: thấy đòn ép của người chơi sớm hơn vài nước) */
+                const sv=vcfNodes,sl=vcfLimit;vcfNodes=0;vcfLimit=LEAF_VCF_NODES;
+                const pv=vcf(me,LEAF_VCF_DEPTH);
+                vcfNodes=sv;vcfLimit=sl;
+                if(aborted)return 0;
+                if(pv>=0)return WINV-ply-LEAF_VCF_DEPTH;
+                return evalSide(me);
+              }
               depth=1;                         // đường cưỡng chế: cứ đi tiếp cho chắc
             }
             if(depth>MAXDEPTH)depth=MAXDEPTH;
@@ -613,7 +627,7 @@ jobs:
              Chỉ đi theo chuỗi cưỡng chế nên rất rẻ nhưng thấy xa tới 26 nước.
              ========================================================================== */
           function vcf(me,depth){
-            if(depth<=0||vcfNodes>150000)return -1;
+            if(depth<=0||vcfNodes>vcfLimit)return -1;
             vcfNodes++;
             if((vcfNodes&1023)===0&&now()>deadline){aborted=true;return -1;}
             const opp2=3-me;
@@ -897,7 +911,7 @@ jobs:
              XO BÁ ĐẠO v2 — GIAO DIỆN CHÍNH (canvas, bản đồ vô hạn)
              • Engine chạy trong Web Worker (1 luồng duy nhất) — UI không bao giờ khựng
              • Pan/zoom kiểu Google Maps: kéo 1 ngón, chụm 2 ngón, cuộn chuột, quán tính
-             • Bot luôn cầm X và đi trước (nối 4: bên đi trước có lợi thế rất lớn)
+             • Chọn ai đi trước: X luôn đi trước theo luật — bạn hoặc bot cầm X
              ========================================================================== */
           'use strict';
           (function(){
@@ -926,7 +940,7 @@ jobs:
           else if(mq.addListener)mq.addListener(onTheme);
 
           /* --------------------------- trạng thái ván --------------------------- */
-          const humanP=2;           // 1=X, 2=O — NGƯỜI luôn cầm O; bot luôn cầm X và đi trước
+          let humanP=2;              // 1=X, 2=O — quân của NGƯỜI (mặc định bot cầm X đi trước)
           let stonesArr=[];          // lịch sử nước đi theo thứ tự {r,c,p}
           let stonesMap=new Map();   // tra ô nhanh
           let over=false,busy=false,hThreat=false;
@@ -1040,7 +1054,7 @@ jobs:
             busy=true;updateButtons();
             hThreat=!!winCellOf(humanP);
             msg(pick(TAUNT.think));
-            ask('bot',botP(),1600);
+            ask('bot',botP(),2500);
           }
           function endGame(winner,line){
             over=true;busy=false;winLine=line;hoverCell=null;
@@ -1081,6 +1095,8 @@ jobs:
           }
           function updateButtons(){
             $('undo').disabled=busy||stonesArr.length<2;
+            $('stYou').classList.toggle('on',humanP===1);
+            $('stBot').classList.toggle('on',humanP===2);
           }
 
           /* --------------------------- thống kê --------------------------- */
@@ -1369,6 +1385,8 @@ jobs:
           $('ctr').onclick=()=>camHome(true);
           $('zi').onclick=()=>zoomCenter(1.3);
           $('zo').onclick=()=>zoomCenter(1/1.3);
+          $('stYou').onclick=()=>{if(humanP!==1){humanP=1;newGame();}};
+          $('stBot').onclick=()=>{if(humanP!==2){humanP=2;newGame();}};
 
           /* --------------------------- khởi động --------------------------- */
           const TAUNT={
@@ -1495,6 +1513,7 @@ jobs:
           /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
              1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
           const WVAL=[0,40,1500,10000,1000000];
+          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
 
           /* ------------------------------ trạng thái ------------------------------ */
           let N=0;                   // cạnh lưới hiện tại (N x N ô)
@@ -1516,7 +1535,7 @@ jobs:
           let killers=null,histT=null;
           let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
           let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
-          let nodes=0,vcfNodes=0,deadline=0,searchT0=0,aborted=false,jobCur=0;
+          let nodes=0,vcfNodes=0,vcfLimit=150000,deadline=0,searchT0=0,aborted=false,jobCur=0;
 
           const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
           const now=(typeof performance!=='undefined'&&performance.now)
@@ -1911,7 +1930,16 @@ jobs:
             }
 
             if(depth<=0){
-              if(forced<0)return evalSide(me);
+              if(forced<0){
+                /* nhìn qua chân trời: bên đang đi có chuỗi "bốn" cưỡng chế ngắn thì coi như thắng
+                   (giúp bot THỦ chắc hơn hẳn: thấy đòn ép của người chơi sớm hơn vài nước) */
+                const sv=vcfNodes,sl=vcfLimit;vcfNodes=0;vcfLimit=LEAF_VCF_NODES;
+                const pv=vcf(me,LEAF_VCF_DEPTH);
+                vcfNodes=sv;vcfLimit=sl;
+                if(aborted)return 0;
+                if(pv>=0)return WINV-ply-LEAF_VCF_DEPTH;
+                return evalSide(me);
+              }
               depth=1;                         // đường cưỡng chế: cứ đi tiếp cho chắc
             }
             if(depth>MAXDEPTH)depth=MAXDEPTH;
@@ -1996,7 +2024,7 @@ jobs:
              Chỉ đi theo chuỗi cưỡng chế nên rất rẻ nhưng thấy xa tới 26 nước.
              ========================================================================== */
           function vcf(me,depth){
-            if(depth<=0||vcfNodes>150000)return -1;
+            if(depth<=0||vcfNodes>vcfLimit)return -1;
             vcfNodes++;
             if((vcfNodes&1023)===0&&now()>deadline){aborted=true;return -1;}
             const opp2=3-me;

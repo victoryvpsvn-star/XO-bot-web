@@ -116,7 +116,8 @@ jobs:
           /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
              1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
           const WVAL=[0,40,1500,10000,1000000];
-          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
+          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;
+          const SAFE_WIDTH=24,SAFE_NODES=6000,SAFE_DEPTH=14;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
 
           /* ------------------------------ trạng thái ------------------------------ */
           let N=0;                   // cạnh lưới hiện tại (N x N ô)
@@ -138,6 +139,7 @@ jobs:
           let killers=null,histT=null;
           let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
           let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
+          const rootBan=new Set();
           let nodes=0,vcfNodes=0,vcfLimit=150000,deadline=0,searchT0=0,aborted=false,jobCur=0;
 
           const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
@@ -595,6 +597,11 @@ jobs:
             let n=genMoves(me,24,0);
             const V=moveBuf(0).v;
             if(n===0)return{score:0,move:-1};
+            if(rootBan.size){                    // bỏ các nước khiến địch có chuỗi ép thắng
+              let k=0;
+              for(let i=0;i<n;i++)if(!rootBan.has(V[i]))V[k++]=V[i];
+              if(k>0)n=k;
+            }
             if(prevBest>=0){
               for(let i=n-1;i>0;i--){
                 if(V[i]===prevBest){
@@ -737,6 +744,25 @@ jobs:
             const v=noVcf?-1:vcf(me,26);
             if(v>=0&&!aborted)return finish(v,me,{score:WINV-2,vcf:true,note:'vcf'});
 
+            /* 3.5 LỌC AN TOÀN Ở GỐC: thử từng nước ứng viên, nếu sau đó ĐỊCH có chuỗi "bốn" ép thắng
+                   (VCF sâu) thì cấm nước đó — bot không bao giờ tự đưa mình vào đòn ép đã thấy được */
+            rootBan.clear();
+            {
+              const dl=deadline;deadline=searchT0+timeMs*0.35;
+              const opp3=3-me,sv=vcfNodes,sl=vcfLimit;
+              const n0=genMoves(me,SAFE_WIDTH,0),V0=moveBuf(0).v,cl=[];
+              for(let i=0;i<n0;i++)cl.push(V0[i]);
+              for(let i=0;i<cl.length;i++){
+                const j=cl[i];
+                place(j,me);
+                vcfNodes=0;vcfLimit=SAFE_NODES;
+                const hit=vcf(opp3,SAFE_DEPTH);
+                unplace(j,me);
+                if(aborted){aborted=false;break;}   // hết ngân sách lọc: giữ phần đã kiểm
+                if(hit>=0)rootBan.add(j);
+              }
+              vcfNodes=sv;vcfLimit=sl;deadline=dl;
+            }
             /* 4. tìm kiếm chính: đào sâu dần (iterative deepening) */
             let best=-INF,bm=-1,bd=0;
             for(let d=2;d<=capD;d++){
@@ -1513,7 +1539,8 @@ jobs:
           /* giá trị 1 cửa sổ 4 ô theo số quân mình (không có quân địch trong cửa sổ):
              1 quân = 40 · 2 quân = 1500 · 3 quân + 1 trống ("bốn hờ") = 10000 · 4 quân = thắng */
           const WVAL=[0,40,1500,10000,1000000];
-          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
+          const LEAF_VCF_NODES=400,LEAF_VCF_DEPTH=6;
+          const SAFE_WIDTH=24,SAFE_NODES=6000,SAFE_DEPTH=14;   // thăm dò chuỗi cưỡng chế ở lá cây tìm kiếm
 
           /* ------------------------------ trạng thái ------------------------------ */
           let N=0;                   // cạnh lưới hiện tại (N x N ô)
@@ -1535,6 +1562,7 @@ jobs:
           let killers=null,histT=null;
           let applied=[];            // các nước đã áp vào engine [[r,c,p],...]
           let stoneCount=0;          // số quân đang ở trên bàn (bảo đảm khớp applied)
+          const rootBan=new Set();
           let nodes=0,vcfNodes=0,vcfLimit=150000,deadline=0,searchT0=0,aborted=false,jobCur=0;
 
           const canPost=(typeof self!=='undefined'&&typeof self.postMessage==='function');
@@ -1992,6 +2020,11 @@ jobs:
             let n=genMoves(me,24,0);
             const V=moveBuf(0).v;
             if(n===0)return{score:0,move:-1};
+            if(rootBan.size){                    // bỏ các nước khiến địch có chuỗi ép thắng
+              let k=0;
+              for(let i=0;i<n;i++)if(!rootBan.has(V[i]))V[k++]=V[i];
+              if(k>0)n=k;
+            }
             if(prevBest>=0){
               for(let i=n-1;i>0;i--){
                 if(V[i]===prevBest){
@@ -2134,6 +2167,25 @@ jobs:
             const v=noVcf?-1:vcf(me,26);
             if(v>=0&&!aborted)return finish(v,me,{score:WINV-2,vcf:true,note:'vcf'});
 
+            /* 3.5 LỌC AN TOÀN Ở GỐC: thử từng nước ứng viên, nếu sau đó ĐỊCH có chuỗi "bốn" ép thắng
+                   (VCF sâu) thì cấm nước đó — bot không bao giờ tự đưa mình vào đòn ép đã thấy được */
+            rootBan.clear();
+            {
+              const dl=deadline;deadline=searchT0+timeMs*0.35;
+              const opp3=3-me,sv=vcfNodes,sl=vcfLimit;
+              const n0=genMoves(me,SAFE_WIDTH,0),V0=moveBuf(0).v,cl=[];
+              for(let i=0;i<n0;i++)cl.push(V0[i]);
+              for(let i=0;i<cl.length;i++){
+                const j=cl[i];
+                place(j,me);
+                vcfNodes=0;vcfLimit=SAFE_NODES;
+                const hit=vcf(opp3,SAFE_DEPTH);
+                unplace(j,me);
+                if(aborted){aborted=false;break;}   // hết ngân sách lọc: giữ phần đã kiểm
+                if(hit>=0)rootBan.add(j);
+              }
+              vcfNodes=sv;vcfLimit=sl;deadline=dl;
+            }
             /* 4. tìm kiếm chính: đào sâu dần (iterative deepening) */
             let best=-INF,bm=-1,bd=0;
             for(let d=2;d<=capD;d++){
